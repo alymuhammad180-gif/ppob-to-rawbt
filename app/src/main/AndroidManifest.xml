@@ -1,37 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-
+    <!-- Agar Android 11+ diizinkan membuka aplikasi RawBT -->
     <queries>
         <package android:name="ru.a402d.rawbtprinter" />
-        <intent>
-            <action android:name="android.intent.action.VIEW" />
-            <data android:scheme="rawbt" />
-        </intent>
     </queries>
 
     <application
         android:allowBackup="true"
-        android:icon="@drawable/ic_pos_logo" 
-        android:roundIcon="@drawable/ic_pos_logo"
-        android:label="Kedai Lampung POS"
-        android:supportsRtl="true"
-        android:theme="@style/Theme.AppCompat.Light.NoActionBar"
-        android:usesCleartextTraffic="true">
+        android:icon="@drawable/ic_pos_logo"
+        android:label="PPOB to RawBT"
+        android:theme="@style/Theme.Material3.DayNight.NoActionBar">
 
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="true"
             android:windowSoftInputMode="adjustResize">
+
+            <!-- Ikon aplikasi di layar HP -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+
+            <!-- Menerima Share Gambar dari aplikasi PPOB -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
         </activity>
 
     </application>
-
 </manifest>
