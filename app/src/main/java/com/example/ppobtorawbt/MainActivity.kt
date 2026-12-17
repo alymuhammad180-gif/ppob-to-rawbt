@@ -1,178 +1,216 @@
-package com.kedailampung.pos
+package com.example.ppobtorawbt
 
-import android.annotation.SuppressLint
-import android.content.ActivityNotFoundException
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
-import android.text.InputType
-import android.view.KeyEvent
-import android.view.WindowManager
-import android.webkit.JavascriptInterface
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
+import android.util.Base64
+import android.widget.Button
 import android.widget.EditText
 import android.widget.Toast
-import androidx.appcompat.app.AlertDialog
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import java.nio.charset.StandardCharsets
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var webView: WebView
-    private val prefsName = "pos_webview_prefs"
-    private val keyServerUrl = "server_url"
-    private val defaultServerUrl = "http://192.168.100.38:5000"
+    private lateinit var etPreview: EditText
+    private lateinit var btnPilihGambar: Button
+    private lateinit var btnCetak: Button
+
+    // Lebar standar printer thermal 58mm
+    private val maxCharsPerLine = 32
+
+    private val pickImageLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        uri?.let { prosesGambarOcr(it) }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-
-        webView = WebView(this)
-        setContentView(webView)
-
-        setupWebView()
-        webView.loadUrl(getSavedServerUrl())
-    }
-
-    private fun getSavedServerUrl(): String {
-        val prefs = getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-        val saved = prefs.getString(keyServerUrl, defaultServerUrl)?.trim().orEmpty()
-        return if (saved.isBlank()) defaultServerUrl else normalizeUrl(saved)
-    }
-
-    private fun saveServerUrl(rawUrl: String): String {
-        val normalized = normalizeUrl(rawUrl)
-        getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-            .edit()
-            .putString(keyServerUrl, normalized)
-            .apply()
-        return normalized
-    }
-
-    private fun normalizeUrl(raw: String): String {
-        val trimmed = raw.trim()
-        return if (trimmed.startsWith("http://", ignoreCase = true) ||
-            trimmed.startsWith("https://", ignoreCase = true)
-        ) {
-            trimmed
-        } else {
-            "http://$trimmed"
-        }
-    }
-
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun setupWebView() {
-        webView.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            databaseEnabled = true
-            useWideViewPort = true
-            loadWithOverviewMode = true
-            setSupportZoom(false)
-            builtInZoomControls = false
-            displayZoomControls = false
-            cacheMode = WebSettings.LOAD_DEFAULT
-            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-        }
-
-        webView.addJavascriptInterface(RawBtBridge(), "AndroidRawBT")
-
-        webView.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(
-                view: WebView?,
-                request: WebResourceRequest?
-            ): Boolean {
-                val url = request?.url?.toString() ?: return false
-                return handleCustomScheme(url)
-            }
-
-            @Deprecated("Deprecated in Java")
-            override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
-                if (url.isNullOrBlank()) return false
-                return handleCustomScheme(url)
-            }
-        }
-    }
-
-    private fun handleCustomScheme(url: String): Boolean {
-        return when {
-            url.startsWith("rawbt:", ignoreCase = true) -> {
-                openRawBtIntent(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                true
-            }
-            url.startsWith("intent:", ignoreCase = true) -> {
-                try {
-                    val intent = Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
-                    openRawBtIntent(intent)
-                } catch (e: Exception) {
-                    Toast.makeText(this, "Intent tidak valid: ${e.message}", Toast.LENGTH_SHORT).show()
-                }
-                true
-            }
-            else -> false
-        }
-    }
-
-    private fun openRawBtIntent(intent: Intent) {
         try {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(intent)
-        } catch (e: ActivityNotFoundException) {
-            Toast.makeText(this, "RawBT belum terpasang", Toast.LENGTH_SHORT).show()
-        }
-    }
+            setContentView(R.layout.activity_main)
 
-    fun showServerUrlDialog() {
-        val input = EditText(this).apply {
-            setText(getSavedServerUrl())
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            setSelection(text.length)
-        }
+            etPreview = findViewById(R.id.etPreview)
+            btnPilihGambar = findViewById(R.id.btnPilihGambar)
+            btnCetak = findViewById(R.id.btnCetak)
 
-        AlertDialog.Builder(this)
-            .setTitle("Alamat Server POS (:5000)")
-            .setMessage("Contoh: http://192.168.1.10:5000")
-            .setView(input)
-            .setPositiveButton("Simpan & Muat") { _, _ ->
-                val newUrl = saveServerUrl(input.text.toString())
-                webView.loadUrl(newUrl)
+            btnPilihGambar.setOnClickListener {
+                pickImageLauncher.launch("image/*")
             }
-            .setNeutralButton("Muat Ulang") { _, _ ->
-                webView.reload()
-            }
-            .setNegativeButton("Batal", null)
-            .show()
-    }
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
-            showServerUrlDialog()
-            return true
-        }
-        return super.onKeyDown(keyCode, event)
-    }
-
-    inner class RawBtBridge {
-        @JavascriptInterface
-        fun printBase64(base64Data: String) {
-            runOnUiThread {
-                val cleanBase64 = base64Data.removePrefix("rawbt:base64,")
-                val uri = Uri.parse("rawbt:base64,$cleanBase64")
-                openRawBtIntent(Intent(Intent.ACTION_VIEW, uri))
+            btnCetak.setOnClickListener {
+                val teksSiapCetak = etPreview.text.toString()
+                if (teksSiapCetak.isBlank()) {
+                    Toast.makeText(this, "Tidak ada teks untuk dicetak", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                kirimKeRawBt(teksSiapCetak)
             }
+
+            handleShareIntent(intent)
+        } catch (e: Throwable) {
+            val tv = android.widget.TextView(this).apply {
+                text = "ERROR:\n\n${e.stackTraceToString()}"
+                setPadding(32, 64, 32, 32)
+                setTextIsSelectable(true)
+            }
+            setContentView(android.widget.ScrollView(this).apply { addView(tv) })
         }
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        if (::webView.isInitialized && webView.canGoBack()) {
-            webView.goBack()
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShareIntent(intent)
+    }
+
+    private fun handleShareIntent(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_SEND && intent.type?.startsWith("image/") == true) {
+            val imageUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+
+            if (imageUri != null) {
+                prosesGambarOcr(imageUri)
+            } else {
+                Toast.makeText(this, "Gagal mengambil gambar", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun prosesGambarOcr(imageUri: Uri) {
+        try {
+            etPreview.setText("Sedang membaca struk...")
+            val image = InputImage.fromFilePath(this, imageUri)
+            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+
+            recognizer.process(image)
+                .addOnSuccessListener { visionText ->
+                    val hasilRapi = formatVisionTextKe32Karakter(visionText)
+                    etPreview.setText(hasilRapi)
+                }
+                .addOnFailureListener { e ->
+                    etPreview.setText("")
+                    Toast.makeText(this, "OCR Gagal: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+        } catch (e: Exception) {
+            etPreview.setText("")
+            Toast.makeText(this, "Error baca file: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun formatVisionTextKe32Karakter(visionText: Text): String {
+        val allLines = mutableListOf<Text.Line>()
+        for (block in visionText.textBlocks) {
+            allLines.addAll(block.lines)
+        }
+
+        allLines.sortBy { it.boundingBox?.centerY() ?: 0 }
+
+        val groupedRows = mutableListOf<MutableList<Text.Line>>()
+        val yTolerance = 18
+
+        for (line in allLines) {
+            val box = line.boundingBox ?: continue
+            val rowY = box.centerY()
+
+            val existingRow = groupedRows.find { row ->
+                val refY = row.first().boundingBox?.centerY() ?: 0
+                kotlin.math.abs(rowY - refY) <= yTolerance
+            }
+
+            if (existingRow != null) {
+                existingRow.add(line)
+            } else {
+                groupedRows.add(mutableListOf(line))
+            }
+        }
+
+        val sb = StringBuilder()
+
+        // --- HEADER TOKO ---
+        sb.appendLine(centerText("KEDAI LAMPUNG"))
+        sb.appendLine(centerText("STRUK PEMBAYARAN PPOB"))
+        sb.appendLine("-".repeat(maxCharsPerLine))
+
+        // --- ISI STRUK ---
+        for (row in groupedRows) {
+            row.sortBy { it.boundingBox?.left ?: 0 }
+
+            when (row.size) {
+                1 -> {
+                    sb.appendLine(wrapText(row[0].text.trim(), maxCharsPerLine))
+                }
+                2 -> {
+                    sb.appendLine(formatLeftRight(row[0].text.trim(), row[1].text.trim(), maxCharsPerLine))
+                }
+                else -> {
+                    val gabung = row.joinToString(" ") { it.text.trim() }
+                    sb.appendLine(wrapText(gabung, maxCharsPerLine))
+                }
+            }
+        }
+
+        // --- FOOTER TOKO ---
+        sb.appendLine("-".repeat(maxCharsPerLine))
+        sb.appendLine(centerText("TERIMA KASIH"))
+        sb.appendLine("\n\n")
+
+        return sb.toString()
+    }
+
+    private fun formatLeftRight(left: String, right: String, width: Int): String {
+        val totalLen = left.length + right.length
+        return if (totalLen + 1 <= width) {
+            "$left${" ".repeat(width - totalLen)}$right"
         } else {
-            @Suppress("DEPRECATION")
-            super.onBackPressed()
+            "$left\n${right.padStart(width)}"
+        }
+    }
+
+    private fun centerText(text: String, width: Int = maxCharsPerLine): String {
+        if (text.length >= width) return text.take(width)
+        return " ".repeat((width - text.length) / 2) + text
+    }
+
+    private fun wrapText(text: String, width: Int): String {
+        if (text.length <= width) return text
+        val result = StringBuilder()
+        var current = text
+        while (current.length > width) {
+            val splitIndex = current.lastIndexOf(' ', width).takeIf { it > 0 } ?: width
+            result.appendLine(current.substring(0, splitIndex).trim())
+            current = current.substring(splitIndex).trim()
+        }
+        if (current.isNotEmpty()) result.append(current)
+        return result.toString()
+    }
+
+    private fun kirimKeRawBt(teks: String) {
+        try {
+            val bytes = teks.toByteArray(StandardCharsets.UTF_8)
+            val base64Str = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            val uri = Uri.parse("rawbt:base64,$base64Str")
+
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                setPackage("ru.a402d.rawbtprinter")
+            }
+            startActivity(intent)
+        } catch (e: Exception) {
+            Toast.makeText(
+                this,
+                "Pastikan aplikasi RawBT sudah terinstal!",
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 }
