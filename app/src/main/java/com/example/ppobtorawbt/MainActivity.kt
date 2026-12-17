@@ -95,7 +95,7 @@ class MainActivity : AppCompatActivity() {
 
             recognizer.process(image)
                 .addOnSuccessListener { visionText ->
-                    val hasilRapi = formatVisionTextKe32Karakter(visionText)
+                    val hasilRapi = formatStrukOtomatis(visionText)
                     etPreview.setText(hasilRapi)
                 }
                 .addOnFailureListener { e ->
@@ -108,26 +108,81 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun formatVisionTextKe32Karakter(visionText: Text): String {
+    private fun formatStrukOtomatis(visionText: Text): String {
         val allLines = mutableListOf<Text.Line>()
         for (block in visionText.textBlocks) {
             allLines.addAll(block.lines)
         }
 
+        // Urutkan dari atas ke bawah
         allLines.sortBy { it.boundingBox?.centerY() ?: 0 }
 
-        val groupedRows = mutableListOf<MutableList<Text.Line>>()
-        val yTolerance = 18
-
+        // 1. Cari batas ATAS (mulai dari kata "Berhasil" / "Waktu Selesai" / "Gagal" / "Diproses")
+        var startY = Int.MIN_VALUE
         for (line in allLines) {
-            val box = line.boundingBox ?: continue
-            val rowY = box.centerY()
+            val t = line.text.trim()
+            if (t.contains("Berhasil", ignoreCase = true) ||
+                t.contains("Waktu Selesai", ignoreCase = true) ||
+                t.contains("Gagal", ignoreCase = true) ||
+                t.contains("Diproses", ignoreCase = true)
+            ) {
+                startY = (line.boundingBox?.top ?: 0) - 20
+                break
+            }
+        }
 
+        // 2. Cari batas BAWAH (berhenti sebelum "Download Aplikasi" / "Pasti Gratis" / QR)
+        var endY = Int.MAX_VALUE
+        for (line in allLines) {
+            val t = line.text.trim()
+            if (t.contains("Download Aplikasi", ignoreCase = true) ||
+                t.contains("Pasti Gratis", ignoreCase = true) ||
+                t.contains("Download on the", ignoreCase = true) ||
+                t.contains("App Store", ignoreCase = true) ||
+                t.contains("Google Play", ignoreCase = true) ||
+                t.contains("telah berizin", ignoreCase = true) ||
+                t.contains("PT Airpay", ignoreCase = true)
+            ) {
+                endY = (line.boundingBox?.top ?: Int.MAX_VALUE) - 10
+                break
+            }
+        }
+
+        // 3. Ambil hanya baris di dalam kotak merah & buang watermark ShopeePay
+        val filteredLines = allLines.filter { line ->
+            val y = line.boundingBox?.centerY() ?: 0
+            val inBox = y in startY..endY
+            val clean = bersihkanWatermark(line.text)
+            inBox && clean.isNotBlank() && !isWatermarkMurni(clean)
+        }
+
+        // 4. Deteksi judul struk otomatis dari isi yang sudah disaring
+        val fullTextUpper = filteredLines.joinToString(" ") { it.text }.uppercase()
+        val judulStruk = when {
+            fullTextUpper.contains("DANA") -> "STRUK TOP UP DANA"
+            fullTextUpper.contains("OVO") -> "STRUK TOP UP OVO"
+            fullTextUpper.contains("GOPAY") || fullTextUpper.contains("GO-PAY") -> "STRUK TOP UP GOPAY"
+            fullTextUpper.contains("SHOPEEPAY") -> "STRUK TOP UP SHOPEEPAY"
+            fullTextUpper.contains("LINKAJA") -> "STRUK TOP UP LINKAJA"
+            fullTextUpper.contains("PLN") || fullTextUpper.contains("TOKEN") || fullTextUpper.contains("STROOM") -> "STRUK TOKEN PLN"
+            fullTextUpper.contains("PDAM") -> "STRUK BAYAR PDAM"
+            fullTextUpper.contains("BPJS") -> "STRUK BAYAR BPJS"
+            fullTextUpper.contains("PULSA") -> "STRUK ISI PULSA"
+            fullTextUpper.contains("TRANSFER") || fullTextUpper.contains("KIRIM KE") -> "STRUK TRANSFER"
+            else -> "STRUK PEMBAYARAN PPOB"
+        }
+
+        // 5. Kelompokkan baris kiri-kanan dengan toleransi Y otomatis berdasarkan tinggi huruf
+        val avgHeight = filteredLines.mapNotNull { it.boundingBox?.height() }.average()
+        val yTolerance = if (avgHeight.isNaN() || avgHeight <= 0) 28 else (avgHeight * 0.75).toInt()
+
+        val groupedRows = mutableListOf<MutableList<Text.Line>>()
+        for (line in filteredLines) {
+            val rowY = line.boundingBox?.centerY() ?: 0
             val existingRow = groupedRows.find { row ->
                 val refY = row.first().boundingBox?.centerY() ?: 0
                 kotlin.math.abs(rowY - refY) <= yTolerance
             }
-
             if (existingRow != null) {
                 existingRow.add(line)
             } else {
@@ -135,37 +190,72 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // 6. Susun hasil akhir rapi 32 karakter
         val sb = StringBuilder()
-
-        // --- HEADER TOKO ---
         sb.appendLine(centerText("KEDAI LAMPUNG"))
-        sb.appendLine(centerText("STRUK PEMBAYARAN PPOB"))
+        sb.appendLine(centerText(judulStruk))
         sb.appendLine("-".repeat(maxCharsPerLine))
 
-        // --- ISI STRUK ---
         for (row in groupedRows) {
             row.sortBy { it.boundingBox?.left ?: 0 }
 
-            when (row.size) {
+            val teksBaris = row.map { bersihkanWatermark(it.text) }.filter { it.isNotBlank() }
+            if (teksBaris.isEmpty()) continue
+
+            when (teksBaris.size) {
                 1 -> {
-                    sb.appendLine(wrapText(row[0].text.trim(), maxCharsPerLine))
+                    val item = teksBaris[0]
+                    if (item.equals("Berhasil", ignoreCase = true)) {
+                        sb.appendLine(formatLeftRight("Status", "Berhasil", maxCharsPerLine))
+                    } else if (item.startsWith("Waktu Selesai:", ignoreCase = true)) {
+                        val waktu = item.substringAfter(":").trim()
+                        sb.appendLine(formatLeftRight("Waktu", waktu, maxCharsPerLine))
+                        sb.appendLine("-".repeat(maxCharsPerLine))
+                    } else {
+                        sb.appendLine(wrapText(item, maxCharsPerLine))
+                    }
                 }
                 2 -> {
-                    sb.appendLine(formatLeftRight(row[0].text.trim(), row[1].text.trim(), maxCharsPerLine))
+                    val kiri = teksBaris[0]
+                        .replace("Metode Pembayaran", "Metode Bayar", ignoreCase = true)
+                        .replace("Jumlah Pembayaran", "Jml Bayar", ignoreCase = true)
+                        .replace("Jumlah Kirim Uang", "Jml Kirim", ignoreCase = true)
+                    val kanan = teksBaris[1]
+                    sb.appendLine(formatLeftRight(kiri, kanan, maxCharsPerLine))
                 }
                 else -> {
-                    val gabung = row.joinToString(" ") { it.text.trim() }
+                    val gabung = teksBaris.joinToString(" ")
                     sb.appendLine(wrapText(gabung, maxCharsPerLine))
                 }
             }
         }
 
-        // --- FOOTER TOKO ---
         sb.appendLine("-".repeat(maxCharsPerLine))
         sb.appendLine(centerText("TERIMA KASIH"))
         sb.appendLine("\n\n")
 
         return sb.toString()
+    }
+
+    private fun isWatermarkMurni(t: String): Boolean {
+        val clean = t.replace(" ", "").lowercase()
+        val daftarWatermark = listOf(
+            "sshop", "ssho", "sshoee", "sshof", "spay", "pay", "ee",
+            "shopeepay", "shopecpay", "opeepay", "shopee", "s"
+        )
+        return daftarWatermark.contains(clean) || clean.length <= 1
+    }
+
+    private fun bersihkanWatermark(text: String): String {
+        val daftarHapus = listOf(
+            "SShope", "SShoee", "SShof", "ShopecPay", "opeePay", "opeePaY", "SPay"
+        )
+        var hasil = text.trim()
+        for (w in daftarHapus) {
+            hasil = hasil.replace(w, "", ignoreCase = true)
+        }
+        // Rapikan spasi ganda
+        return hasil.replace(Regex("\\s+"), " ").trim()
     }
 
     private fun formatLeftRight(left: String, right: String, width: Int): String {
