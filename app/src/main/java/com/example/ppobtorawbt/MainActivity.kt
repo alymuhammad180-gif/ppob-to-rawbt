@@ -538,14 +538,16 @@ class MainActivity : AppCompatActivity() {
             // Reset printer ke mode normal (ESC @)
             out.write(byteArrayOf(0x1B, 0x40))
 
-            // Perintah ESC/POS: Tebal + Tinggi 2x (tetap 1 baris utuh di kertas 58mm)
+            // Perintah ESC/POS: Tebal + Lebar 2x + Tinggi 2x (0x11)
             val besarOn = byteArrayOf(
+                0x1B, 0x61, 0x01, // Center align
                 0x1B, 0x45, 0x01, // Bold ON
-                0x1D, 0x21, 0x01  // Double Height ON (ubah ke 0x11 jika mau lebar+tinggi 2x)
+                0x1D, 0x21, 0x11  // Double Width + Double Height
             )
             val besarOff = byteArrayOf(
                 0x1D, 0x21, 0x00, // Ukuran Normal
-                0x1B, 0x45, 0x00  // Bold OFF
+                0x1B, 0x45, 0x00, // Bold OFF
+                0x1B, 0x61, 0x00  // Left align kembali
             )
 
             for (baris in teks.split("\n")) {
@@ -554,8 +556,18 @@ class MainActivity : AppCompatActivity() {
                         .replace("<<BESAR>>", "")
                         .replace("<</BESAR>>", "")
                         .trim()
+
                     out.write(besarOn)
-                    out.write("$isiToken\n".toByteArray(StandardCharsets.UTF_8))
+                    val grup = isiToken.split(" ").filter { it.isNotBlank() }
+                    if (grup.size >= 4) {
+                        // Pecah jadi 2 baris agar muat di kertas 58mm (maks 16 char/baris)
+                        val baris1 = grup.take(3).joinToString(" ")
+                        val baris2 = grup.drop(3).joinToString(" ")
+                        out.write("$baris1\n".toByteArray(StandardCharsets.UTF_8))
+                        out.write("$baris2\n".toByteArray(StandardCharsets.UTF_8))
+                    } else {
+                        out.write("$isiToken\n".toByteArray(StandardCharsets.UTF_8))
+                    }
                     out.write(besarOff)
                 } else {
                     out.write("$baris\n".toByteArray(StandardCharsets.UTF_8))
