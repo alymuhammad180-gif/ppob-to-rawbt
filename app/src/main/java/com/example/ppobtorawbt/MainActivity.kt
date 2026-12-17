@@ -250,7 +250,7 @@ class MainActivity : AppCompatActivity() {
         if (jmlKwh.isNotEmpty()) sb.appendLine(formatLeftRight("JML KWH", jmlKwh, maxCharsPerLine))
         if (rpStroom.isNotEmpty()) sb.appendLine(formatLeftRight("RP STROOM/TOKEN", rpStroom, maxCharsPerLine))
 
-        // Angka STROOM/TOKEN ditandai <<BESAR>> agar dicetak Tebal + Tinggi 2x oleh ESC/POS
+        // Angka STROOM/TOKEN ditandai <<BESAR>> agar dicetak Tebal + Lebar 2x + Tinggi 2x (2 baris)
         if (stroomToken.isNotEmpty()) {
             sb.appendLine()
             sb.appendLine("STROOM/TOKEN:")
@@ -272,7 +272,6 @@ class MainActivity : AppCompatActivity() {
 
         sb.appendLine("-".repeat(maxCharsPerLine))
         sb.appendLine(centerText("TERIMA KASIH"))
-        sb.appendLine("\n\n")
         return sb.toString()
     }
 
@@ -441,7 +440,6 @@ class MainActivity : AppCompatActivity() {
 
         sb.appendLine("-".repeat(maxCharsPerLine))
         sb.appendLine(centerText("TERIMA KASIH"))
-        sb.appendLine("\n\n")
         return sb.toString()
     }
 
@@ -530,7 +528,7 @@ class MainActivity : AppCompatActivity() {
         return result.toString()
     }
 
-    // Mengirim ke RawBT dengan dukungan ESC/POS untuk tag <<BESAR>>...<</BESAR>>
+    // Mengirim ke RawBT dengan dukungan ESC/POS & hemat kertas (trimEnd)
     private fun kirimKeRawBt(teks: String) {
         try {
             val out = ByteArrayOutputStream()
@@ -538,7 +536,7 @@ class MainActivity : AppCompatActivity() {
             // Reset printer ke mode normal (ESC @)
             out.write(byteArrayOf(0x1B, 0x40))
 
-            // Perintah ESC/POS: Tebal + Lebar 2x + Tinggi 2x (0x11)
+            // Perintah ESC/POS: Center + Tebal + Lebar 2x + Tinggi 2x (0x11)
             val besarOn = byteArrayOf(
                 0x1B, 0x61, 0x01, // Center align
                 0x1B, 0x45, 0x01, // Bold ON
@@ -550,7 +548,7 @@ class MainActivity : AppCompatActivity() {
                 0x1B, 0x61, 0x00  // Left align kembali
             )
 
-            for (baris in teks.split("\n")) {
+            for (baris in teks.trimEnd().split("\n")) {
                 if (baris.contains("<<BESAR>>") && baris.contains("<</BESAR>>")) {
                     val isiToken = baris
                         .replace("<<BESAR>>", "")
@@ -560,7 +558,6 @@ class MainActivity : AppCompatActivity() {
                     out.write(besarOn)
                     val grup = isiToken.split(" ").filter { it.isNotBlank() }
                     if (grup.size >= 4) {
-                        // Pecah jadi 2 baris agar muat di kertas 58mm (maks 16 char/baris)
                         val baris1 = grup.take(3).joinToString(" ")
                         val baris2 = grup.drop(3).joinToString(" ")
                         out.write("$baris1\n".toByteArray(StandardCharsets.UTF_8))
