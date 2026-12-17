@@ -24,7 +24,8 @@ class MainActivity : AppCompatActivity() {
 
     // Lebar standar printer thermal 58mm
     private val maxCharsPerLine = 32
-        // Biaya admin toko otomatis (ubah sesuai keinginan)
+
+    // Biaya admin toko otomatis (ubah angkanya sesuai keinginan)
     private val biayaAdmin = 2000L
 
     private val pickImageLauncher = registerForActivityResult(
@@ -119,7 +120,7 @@ class MainActivity : AppCompatActivity() {
         // Urutkan dari atas ke bawah
         allLines.sortBy { it.boundingBox?.centerY() ?: 0 }
 
-        // 1. Cari batas ATAS (mulai dari kata "Berhasil" / "Waktu Selesai" / "Gagal" / "Diproses")
+        // 1. Cari batas ATAS (mulai dari "Berhasil" / "Waktu Selesai" / "Gagal" / "Diproses")
         var startY = Int.MIN_VALUE
         for (line in allLines) {
             val t = line.text.trim()
@@ -150,7 +151,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // 3. Ambil hanya baris di dalam kotak merah & buang watermark ShopeePay
+        // 3. Ambil hanya baris di dalam kotak merah & buang watermark
         val filteredLines = allLines.filter { line ->
             val y = line.boundingBox?.centerY() ?: 0
             val inBox = y in startY..endY
@@ -158,7 +159,7 @@ class MainActivity : AppCompatActivity() {
             inBox && clean.isNotBlank() && !isWatermarkMurni(clean)
         }
 
-        // 4. Deteksi judul struk otomatis dari isi yang sudah disaring
+        // 4. Deteksi judul struk otomatis
         val fullTextUpper = filteredLines.joinToString(" ") { it.text }.uppercase()
         val judulStruk = when {
             fullTextUpper.contains("DANA") -> "STRUK TOP UP DANA"
@@ -174,7 +175,7 @@ class MainActivity : AppCompatActivity() {
             else -> "STRUK PEMBAYARAN PPOB"
         }
 
-        // 5. Kelompokkan baris kiri-kanan dengan toleransi Y otomatis berdasarkan tinggi huruf
+        // 5. Kelompokkan baris kiri-kanan dengan toleransi Y otomatis
         val avgHeight = filteredLines.mapNotNull { it.boundingBox?.height() }.average()
         val yTolerance = if (avgHeight.isNaN() || avgHeight <= 0) 28 else (avgHeight * 0.75).toInt()
 
@@ -226,7 +227,6 @@ class MainActivity : AppCompatActivity() {
                         .replace("Jumlah Pembayaran", "Jml Bayar", ignoreCase = true)
                         .replace("Jumlah Kirim Uang", "Jml Kirim", ignoreCase = true)
 
-                    // Jika baris "Jml Bayar" / "Jumlah Pembayaran", tambahkan admin Rp2.000 otomatis
                     if (kiri.equals("Jml Bayar", ignoreCase = true)) {
                         val nominalAsli = ambilAngka(kananRaw)
                         if (nominalAsli > 0L) {
@@ -239,6 +239,11 @@ class MainActivity : AppCompatActivity() {
                         }
                     } else {
                         sb.appendLine(formatLeftRight(kiri, kananRaw, maxCharsPerLine))
+                    }
+                }
+                else -> {
+                    val gabung = teksBaris.joinToString(" ")
+                    sb.appendLine(wrapText(gabung, maxCharsPerLine))
                 }
             }
         }
@@ -267,8 +272,26 @@ class MainActivity : AppCompatActivity() {
         for (w in daftarHapus) {
             hasil = hasil.replace(w, "", ignoreCase = true)
         }
-        // Rapikan spasi ganda
         return hasil.replace(Regex("\\s+"), " ").trim()
+    }
+
+    private fun ambilAngka(teks: String): Long {
+        val hanyaDigit = teks.replace(Regex("[^0-9]"), "")
+        return hanyaDigit.toLongOrNull() ?: 0L
+    }
+
+    private fun formatRupiah(nominal: Long): String {
+        val str = nominal.toString()
+        val sb = StringBuilder()
+        var count = 0
+        for (i in str.length - 1 downTo 0) {
+            sb.append(str[i])
+            count++
+            if (count % 3 == 0 && i != 0) {
+                sb.append('.')
+            }
+        }
+        return "Rp" + sb.reverse().toString()
     }
 
     private fun formatLeftRight(left: String, right: String, width: Int): String {
@@ -315,24 +338,5 @@ class MainActivity : AppCompatActivity() {
                 Toast.LENGTH_LONG
             ).show()
         }
-    }
-        private fun ambilAngka(teks: String): Long {
-        // Ambil hanya digit angka dari string seperti "Rp100.000" atau "Rp 100.000"
-        val hanyaDigit = teks.replace(Regex("[^0-9]"), "")
-        return hanyaDigit.toLongOrNull() ?: 0L
-    }
-
-    private fun formatRupiah(nominal: Long): String {
-        val str = nominal.toString()
-        val sb = StringBuilder(
-        var count = 0
-        for (i in str.length - 1 downTo 0) {
-            sb.append(str[i])
-            count++
-            if (count % 3 == 0 && i != 0) {
-                sb.append('.')
-            }
-        }
-        return "Rp" + sb.reverse().toString()
     }
 }
