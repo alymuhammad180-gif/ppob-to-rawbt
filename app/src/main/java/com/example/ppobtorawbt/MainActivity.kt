@@ -24,6 +24,8 @@ class MainActivity : AppCompatActivity() {
 
     // Lebar standar printer thermal 58mm
     private val maxCharsPerLine = 32
+        // Biaya admin toko otomatis (ubah sesuai keinginan)
+    private val biayaAdmin = 2000L
 
     private val pickImageLauncher = registerForActivityResult(
         ActivityResultContracts.GetContent()
@@ -216,16 +218,27 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 2 -> {
-                    val kiri = teksBaris[0]
+                    val kiriRaw = teksBaris[0]
+                    val kananRaw = teksBaris[1]
+
+                    val kiri = kiriRaw
                         .replace("Metode Pembayaran", "Metode Bayar", ignoreCase = true)
                         .replace("Jumlah Pembayaran", "Jml Bayar", ignoreCase = true)
                         .replace("Jumlah Kirim Uang", "Jml Kirim", ignoreCase = true)
-                    val kanan = teksBaris[1]
-                    sb.appendLine(formatLeftRight(kiri, kanan, maxCharsPerLine))
-                }
-                else -> {
-                    val gabung = teksBaris.joinToString(" ")
-                    sb.appendLine(wrapText(gabung, maxCharsPerLine))
+
+                    // Jika baris "Jml Bayar" / "Jumlah Pembayaran", tambahkan admin Rp2.000 otomatis
+                    if (kiri.equals("Jml Bayar", ignoreCase = true)) {
+                        val nominalAsli = ambilAngka(kananRaw)
+                        if (nominalAsli > 0L) {
+                            val totalBayar = nominalAsli + biayaAdmin
+                            sb.appendLine(formatLeftRight("Jml Bayar", formatRupiah(nominalAsli), maxCharsPerLine))
+                            sb.appendLine(formatLeftRight("Biaya Admin", formatRupiah(biayaAdmin), maxCharsPerLine))
+                            sb.appendLine(formatLeftRight("Total Bayar", formatRupiah(totalBayar), maxCharsPerLine))
+                        } else {
+                            sb.appendLine(formatLeftRight(kiri, kananRaw, maxCharsPerLine))
+                        }
+                    } else {
+                        sb.appendLine(formatLeftRight(kiri, kananRaw, maxCharsPerLine))
                 }
             }
         }
@@ -302,5 +315,24 @@ class MainActivity : AppCompatActivity() {
                 Toast.LENGTH_LONG
             ).show()
         }
+    }
+        private fun ambilAngka(teks: String): Long {
+        // Ambil hanya digit angka dari string seperti "Rp100.000" atau "Rp 100.000"
+        val hanyaDigit = teks.replace(Regex("[^0-9]"), "")
+        return hanyaDigit.toLongOrNull() ?: 0L
+    }
+
+    private fun formatRupiah(nominal: Long): String {
+        val str = nominal.toString()
+        val sb = StringBuilder(
+        var count = 0
+        for (i in str.length - 1 downTo 0) {
+            sb.append(str[i])
+            count++
+            if (count % 3 == 0 && i != 0) {
+                sb.append('.')
+            }
+        }
+        return "Rp" + sb.reverse().toString()
     }
 }
