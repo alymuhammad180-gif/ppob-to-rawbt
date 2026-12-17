@@ -117,10 +117,9 @@ class MainActivity : AppCompatActivity() {
             allLines.addAll(block.lines)
         }
 
-        // Urutkan dari atas ke bawah
         allLines.sortBy { it.boundingBox?.centerY() ?: 0 }
 
-        // 1. Cari batas ATAS (mulai dari "Berhasil" / "Waktu Selesai" / "Gagal" / "Diproses")
+        // 1. Batas ATAS
         var startY = Int.MIN_VALUE
         for (line in allLines) {
             val t = line.text.trim()
@@ -134,7 +133,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // 2. Cari batas BAWAH (berhenti sebelum "Download Aplikasi" / "Pasti Gratis" / QR)
+        // 2. Batas BAWAH
         var endY = Int.MAX_VALUE
         for (line in allLines) {
             val t = line.text.trim()
@@ -151,7 +150,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // 3. Ambil hanya baris di dalam kotak merah & buang watermark
+        // 3. Filter area kotak merah & buang watermark
         val filteredLines = allLines.filter { line ->
             val y = line.boundingBox?.centerY() ?: 0
             val inBox = y in startY..endY
@@ -175,7 +174,7 @@ class MainActivity : AppCompatActivity() {
             else -> "STRUK PEMBAYARAN PPOB"
         }
 
-        // 5. Kelompokkan baris kiri-kanan dengan toleransi Y otomatis
+        // 5. Kelompokkan baris kiri-kanan
         val avgHeight = filteredLines.mapNotNull { it.boundingBox?.height() }.average()
         val yTolerance = if (avgHeight.isNaN() || avgHeight <= 0) 28 else (avgHeight * 0.75).toInt()
 
@@ -193,59 +192,128 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // 6. Susun hasil akhir rapi 32 karakter
+        // 6. Ekstrak field agar bisa disusun sesuai urutan yang diinginkan
+        var status = ""
+        var waktu = ""
+        var kirimKe = ""
+        var tujuanAkun = ""
+        val orderSnLines = mutableListOf<String>()
+        var metodeBayar = ""
+        var nominalAsli = 0L
+
+        var skipNextRp = false
+        var sedangBacaOrderSn = false
+
+        for (row in groupedRows) {
+            row.sortBy { it.boundingBox?.left ?: 0 }
+            val teksBaris = row.map { bersihkanWatermark(it.text) }.filter { it.isNotBlank() }
+            if (teksBaris.isEmpty()) continue
+
+            val gabung = teksBaris.joinToString(" ")
+
+            // Lewati "Jumlah Kirim Uang Shope" beserta nominal di bawahnya
+            if (gabung.contains("Jumlah Kirim Uang", ignoreCase = true)) {
+                skipNextRp = true
+                sedangBacaOrderSn = false
+                continue
+            }
+            if (skipNextRp) {
+                skipNextRp = false
+                if (gabung.contains("Rp", ignoreCase = true)) continue
+            }
+
+            // Lewati "Rincian Referensi"
+            if (gabung.contains("Rincian Referensi", ignoreCase = true)) {
+                sedangBacaOrderSn = false
+                continue
+            }
+
+            // Ambil baris lanjutan Order SN (misal YCOW2UYVT3)
+            if (sedangBacaOrderSn && teksBaris.size == 1 && !gabung.contains(" ")) {
+                orderSnLines.add(gabung)
+                continue
+            } else if (sedangBacaOrderSn && teksBaris.size > 1) {
+                sedangBacaOrderSn = false
+            }
+
+            when {
+                gabung.equals("Berhasil", ignoreCase = true) -> {
+                    status = "Berhasil"
+                }
+                gabung.startsWith("Waktu Selesai:", ignoreCase = true) -> {
+                    waktu = gabung.substringAfter(":").trim()
+                }
+                teksBaris.size >= 2 && teksBaris[0].equals("Kirim Ke", ignoreCase = true) -> {
+                    kirimKe = teksBaris.drop(1).joinToString(" ")
+                }
+                gabung.startsWith("DANA", ignoreCase = true) ||
+                    gabung.startsWith("OVO", ignoreCase = true) ||
+                    gabung.startsWith("GOPAY", ignoreCase = true) -> {
+                    tujuanAkun = gabung.replace(Regex(":\\s*"), ": ").trim()
+                }
+                teksBaris.size >= 2 && teksBaris[0].contains("Metode Pembayaran", ignoreCase = true) -> {
+                    metodeBayar = teksBaris.drop(1).joinToString(" ")
+                }
+                teksBaris.size >= 2 && teksBaris[0].contains("Jumlah Pembayaran", ignoreCase = true) -> {
+                    nominalAsli = ambilAngka(teksBaris[1])
+                }
+                gabung.contains("Order SN", ignoreCase = true) -> {
+                    sedangBacaOrderSn = true
+                    if (teksBaris.size >= 2) {
+                        orderSnLines.add(teksBaris.drop(1).joinToString(" "))
+                    }
+                }
+            }
+        }
+
+        // 7. Susun hasil cetak sesuai urutan yang Anda minta
         val sb = StringBuilder()
         sb.appendLine(centerText("KEDAI LAMPUNG"))
         sb.appendLine(centerText(judulStruk))
         sb.appendLine("-".repeat(maxCharsPerLine))
 
-        for (row in groupedRows) {
-            row.sortBy { it.boundingBox?.left ?: 0 }
+        if (status.isNotEmpty()) {
+            sb.appendLine(formatLeftRight("Status", status, maxCharsPerLine))
+        }
+        if (waktu.isNotEmpty()) {
+            sb.appendLine(formatLeftRight("Waktu", waktu, maxCharsPerLine))
+        }
+        sb.appendLine("-".repeat(maxCharsPerLine))
 
-            val teksBaris = row.map { bersihkanWatermark(it.text) }.filter { it.isNotBlank() }
-            if (teksBaris.isEmpty()) continue
-
-            when (teksBaris.size) {
-                1 -> {
-                    val item = teksBaris[0]
-                    if (item.equals("Berhasil", ignoreCase = true)) {
-                        sb.appendLine(formatLeftRight("Status", "Berhasil", maxCharsPerLine))
-                    } else if (item.startsWith("Waktu Selesai:", ignoreCase = true)) {
-                        val waktu = item.substringAfter(":").trim()
-                        sb.appendLine(formatLeftRight("Waktu", waktu, maxCharsPerLine))
-                        sb.appendLine("-".repeat(maxCharsPerLine))
-                    } else {
-                        sb.appendLine(wrapText(item, maxCharsPerLine))
-                    }
-                }
-                2 -> {
-                    val kiriRaw = teksBaris[0]
-                    val kananRaw = teksBaris[1]
-
-                    val kiri = kiriRaw
-                        .replace("Metode Pembayaran", "Metode Bayar", ignoreCase = true)
-                        .replace("Jumlah Pembayaran", "Jml Bayar", ignoreCase = true)
-                        .replace("Jumlah Kirim Uang", "Jml Kirim", ignoreCase = true)
-
-                    if (kiri.equals("Jml Bayar", ignoreCase = true)) {
-                        val nominalAsli = ambilAngka(kananRaw)
-                        if (nominalAsli > 0L) {
-                            val totalBayar = nominalAsli + biayaAdmin
-                            sb.appendLine(formatLeftRight("Jml Bayar", formatRupiah(nominalAsli), maxCharsPerLine))
-                            sb.appendLine(formatLeftRight("Biaya Admin", formatRupiah(biayaAdmin), maxCharsPerLine))
-                            sb.appendLine(formatLeftRight("Total Bayar", formatRupiah(totalBayar), maxCharsPerLine))
-                        } else {
-                            sb.appendLine(formatLeftRight(kiri, kananRaw, maxCharsPerLine))
-                        }
-                    } else {
-                        sb.appendLine(formatLeftRight(kiri, kananRaw, maxCharsPerLine))
-                    }
-                }
-                else -> {
-                    val gabung = teksBaris.joinToString(" ")
-                    sb.appendLine(wrapText(gabung, maxCharsPerLine))
-                }
+        // Bagian Kirim Ke, DANA: di kiri & nomor di kanan, Order SN di bawah DANA
+        if (kirimKe.isNotEmpty()) {
+            sb.appendLine(formatLeftRight("Kirim Ke", kirimKe.trim(), maxCharsPerLine))
+        }
+        if (tujuanAkun.isNotEmpty()) {
+            val label = if (tujuanAkun.contains(":")) {
+                tujuanAkun.substringBefore(":").trim() + ":"
+            } else {
+                tujuanAkun.substringBefore(" ").trim() + ":"
             }
+            val nomor = if (tujuanAkun.contains(":")) {
+                tujuanAkun.substringAfter(":").trim()
+            } else {
+                tujuanAkun.substringAfter(" ").trim()
+            }
+            sb.appendLine(formatLeftRight(label, nomor, maxCharsPerLine))
+        }
+        if (orderSnLines.isNotEmpty()) {
+            sb.appendLine("Order SN:")
+            for (sn in orderSnLines) {
+                sb.appendLine(wrapText(sn.trim(), maxCharsPerLine))
+            }
+        }
+
+        sb.appendLine() // Jarak kosong sebelum Metode Bayar
+
+        // Bagian Metode Bayar, Biaya Admin, Total Bayar
+        if (metodeBayar.isNotEmpty()) {
+            sb.appendLine(formatLeftRight("Metode Bayar", metodeBayar, maxCharsPerLine))
+        }
+        if (nominalAsli > 0L) {
+            val totalBayar = nominalAsli + biayaAdmin
+            sb.appendLine(formatLeftRight("Biaya Admin", formatRupiah(biayaAdmin), maxCharsPerLine))
+            sb.appendLine(formatLeftRight("Total Bayar", formatRupiah(totalBayar), maxCharsPerLine))
         }
 
         sb.appendLine("-".repeat(maxCharsPerLine))
