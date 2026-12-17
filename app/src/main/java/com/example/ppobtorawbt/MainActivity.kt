@@ -14,6 +14,7 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 
 class MainActivity : AppCompatActivity() {
@@ -116,10 +117,167 @@ class MainActivity : AppCompatActivity() {
         for (block in visionText.textBlocks) {
             allLines.addAll(block.lines)
         }
-
         allLines.sortBy { it.boundingBox?.centerY() ?: 0 }
 
-        // 1. Batas ATAS
+        val rawFullText = allLines.joinToString(" ") { it.text }.uppercase()
+        val isTokenPln = rawFullText.contains("STROOM") ||
+            rawFullText.contains("LISTRIK PRABAYAR") ||
+            rawFullText.contains("NO METER") ||
+            rawFullText.contains("IDPEL") ||
+            rawFullText.contains("TARIF/DAYA")
+
+        return if (isTokenPln) {
+            formatStrukTokenPln(allLines)
+        } else {
+            formatStrukEwallet(allLines)
+        }
+    }
+
+    // ==================== FORMAT KHUSUS TOKEN PLN ====================
+    private fun formatStrukTokenPln(allLines: List<Text.Line>): String {
+        var startY = Int.MIN_VALUE
+        for (line in allLines) {
+            val t = line.text.trim()
+            if (t.contains("No. Pesanan", ignoreCase = true) ||
+                t.contains("TANGGAL TRANSAKSI", ignoreCase = true) ||
+                t.contains("LISTRIK PRABAYAR", ignoreCase = true)
+            ) {
+                startY = (line.boundingBox?.top ?: 0) - 20
+                break
+            }
+        }
+
+        var endY = Int.MAX_VALUE
+        for (line in allLines) {
+            val t = line.text.trim()
+            if (t.contains("Informasi Hubungi", ignoreCase = true) ||
+                t.contains("Call Center", ignoreCase = true) ||
+                t.contains("Download PLN", ignoreCase = true) ||
+                t.contains("Biaya-biaya yang ditagihkan", ignoreCase = true) ||
+                t.contains("Nota ini sah", ignoreCase = true) ||
+                t.contains("PT Shopee", ignoreCase = true) ||
+                t.contains("BANK BTN", ignoreCase = true)
+            ) {
+                endY = (line.boundingBox?.top ?: Int.MAX_VALUE) - 10
+                break
+            }
+        }
+
+        val filteredLines = allLines.filter { line ->
+            val y = line.boundingBox?.centerY() ?: 0
+            y in startY..endY && line.text.trim().isNotBlank()
+        }
+
+        val groupedRows = groupLinesByY(filteredLines)
+
+        var noPesanan = ""
+        var tanggal = ""
+        var noMeter = ""
+        var idpel = ""
+        var nama = ""
+        var tarifDaya = ""
+        var rpBayar = ""
+        var rpStroom = ""
+        var jmlKwh = ""
+        var stroomToken = ""
+
+        for (row in groupedRows) {
+            row.sortBy { it.boundingBox?.left ?: 0 }
+            val parts = row.map { it.text.trim() }.filter { it.isNotBlank() }
+            if (parts.isEmpty()) continue
+            val gabung = parts.joinToString(" ")
+            val value = if (parts.size >= 2) parts.drop(1).joinToString(" ") else ""
+
+            when {
+                gabung.contains("No. Pesanan", ignoreCase = true) -> {
+                    noPesanan = gabung.substringAfter(":").trim()
+                }
+                gabung.contains("TANGGAL TRANSAKSI", ignoreCase = true) -> {
+                    tanggal = if (value.isNotEmpty()) value else gabung.replace("TANGGAL TRANSAKSI", "", ignoreCase = true).trim()
+                }
+                gabung.contains("NO METER", ignoreCase = true) -> {
+                    noMeter = if (value.isNotEmpty()) value else gabung.replace("NO METER", "", ignoreCase = true).trim()
+                }
+                gabung.startsWith("IDPEL", ignoreCase = true) -> {
+                    idpel = if (value.isNotEmpty()) value else gabung.replace("IDPEL", "", ignoreCase = true).trim()
+                }
+                gabung.startsWith("NAMA", ignoreCase = true) -> {
+                    nama = if (value.isNotEmpty()) value else gabung.replace("NAMA", "", ignoreCase = true).trim()
+                }
+                gabung.contains("TARIF/DAYA", ignoreCase = true) -> {
+                    tarifDaya = if (value.isNotEmpty()) value else gabung.replace("TARIF/DAYA", "", ignoreCase = true).trim()
+                }
+                gabung.contains("RP BAYAR", ignoreCase = true) -> {
+                    rpBayar = if (value.isNotEmpty()) value else gabung.replace("RP BAYAR", "", ignoreCase = true).trim()
+                }
+                gabung.contains("RP STROOM", ignoreCase = true) -> {
+                    rpStroom = if (value.isNotEmpty()) value else gabung.replace(Regex("RP\\s*STROOM/?TOKEN", RegexOption.IGNORE_CASE), "").trim()
+                }
+                gabung.contains("JML KWH", ignoreCase = true) -> {
+                    jmlKwh = if (value.isNotEmpty()) value else gabung.replace("JML KWH", "", ignoreCase = true).trim()
+                }
+                gabung.contains("STROOM/TOKEN", ignoreCase = true) || gabung.startsWith("STROOM", ignoreCase = true) -> {
+                    stroomToken = if (value.isNotEmpty()) value else gabung.replace(Regex("STROOM/?TOKEN", RegexOption.IGNORE_CASE), "").trim()
+                }
+            }
+        }
+
+        val sb = StringBuilder()
+        sb.appendLine(centerText("KEDAI LAMPUNG"))
+        sb.appendLine(centerText("STRUK TOKEN PLN"))
+        sb.appendLine("-".repeat(maxCharsPerLine))
+
+        if (noPesanan.isNotEmpty()) {
+            sb.appendLine("No. Pesanan:")
+            sb.appendLine(wrapText(noPesanan, maxCharsPerLine))
+        }
+        if (tanggal.isNotEmpty()) {
+            sb.appendLine(formatLeftRight("Tanggal", tanggal, maxCharsPerLine))
+        }
+        sb.appendLine("-".repeat(maxCharsPerLine))
+
+        if (noMeter.isNotEmpty()) sb.appendLine(formatLeftRight("NO METER", noMeter, maxCharsPerLine))
+        if (idpel.isNotEmpty()) sb.appendLine(formatLeftRight("IDPEL", idpel, maxCharsPerLine))
+        if (nama.isNotEmpty()) {
+            if (nama.length + 5 <= maxCharsPerLine) {
+                sb.appendLine(formatLeftRight("NAMA", nama, maxCharsPerLine))
+            } else {
+                sb.appendLine("NAMA:")
+                sb.appendLine(wrapText(nama, maxCharsPerLine))
+            }
+        }
+        if (tarifDaya.isNotEmpty()) sb.appendLine(formatLeftRight("TARIF/DAYA", tarifDaya, maxCharsPerLine))
+        if (jmlKwh.isNotEmpty()) sb.appendLine(formatLeftRight("JML KWH", jmlKwh, maxCharsPerLine))
+        if (rpStroom.isNotEmpty()) sb.appendLine(formatLeftRight("RP STROOM/TOKEN", rpStroom, maxCharsPerLine))
+
+        // Angka STROOM/TOKEN ditandai <<BESAR>> agar dicetak Tebal + Tinggi 2x oleh ESC/POS
+        if (stroomToken.isNotEmpty()) {
+            sb.appendLine()
+            sb.appendLine("STROOM/TOKEN:")
+            sb.appendLine("<<BESAR>>$stroomToken<</BESAR>>")
+            sb.appendLine()
+        }
+
+        if (rpBayar.isNotEmpty()) {
+            val nominalAsli = ambilAngka(rpBayar)
+            if (nominalAsli > 0L) {
+                val totalBayar = nominalAsli + biayaAdmin
+                sb.appendLine(formatLeftRight("RP BAYAR", formatRupiah(nominalAsli), maxCharsPerLine))
+                sb.appendLine(formatLeftRight("Biaya Admin", formatRupiah(biayaAdmin), maxCharsPerLine))
+                sb.appendLine(formatLeftRight("Total Bayar", formatRupiah(totalBayar), maxCharsPerLine))
+            } else {
+                sb.appendLine(formatLeftRight("RP BAYAR", rpBayar, maxCharsPerLine))
+            }
+        }
+
+        sb.appendLine("-".repeat(maxCharsPerLine))
+        sb.appendLine(centerText("TERIMA KASIH"))
+        sb.appendLine("\n\n")
+        return sb.toString()
+    }
+
+    // ==================== FORMAT KHUSUS E-WALLET (DANA, OVO, DLL) ====================
+    private fun formatStrukEwallet(allLines: List<Text.Line>): String {
         var startY = Int.MIN_VALUE
         for (line in allLines) {
             val t = line.text.trim()
@@ -133,7 +291,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // 2. Batas BAWAH
         var endY = Int.MAX_VALUE
         for (line in allLines) {
             val t = line.text.trim()
@@ -150,7 +307,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // 3. Filter area kotak merah & buang watermark
         val filteredLines = allLines.filter { line ->
             val y = line.boundingBox?.centerY() ?: 0
             val inBox = y in startY..endY
@@ -158,7 +314,6 @@ class MainActivity : AppCompatActivity() {
             inBox && clean.isNotBlank() && !isWatermarkMurni(clean)
         }
 
-        // 4. Deteksi judul struk otomatis
         val fullTextUpper = filteredLines.joinToString(" ") { it.text }.uppercase()
         val judulStruk = when {
             fullTextUpper.contains("DANA") -> "STRUK TOP UP DANA"
@@ -166,7 +321,6 @@ class MainActivity : AppCompatActivity() {
             fullTextUpper.contains("GOPAY") || fullTextUpper.contains("GO-PAY") -> "STRUK TOP UP GOPAY"
             fullTextUpper.contains("SHOPEEPAY") -> "STRUK TOP UP SHOPEEPAY"
             fullTextUpper.contains("LINKAJA") -> "STRUK TOP UP LINKAJA"
-            fullTextUpper.contains("PLN") || fullTextUpper.contains("TOKEN") || fullTextUpper.contains("STROOM") -> "STRUK TOKEN PLN"
             fullTextUpper.contains("PDAM") -> "STRUK BAYAR PDAM"
             fullTextUpper.contains("BPJS") -> "STRUK BAYAR BPJS"
             fullTextUpper.contains("PULSA") -> "STRUK ISI PULSA"
@@ -174,25 +328,8 @@ class MainActivity : AppCompatActivity() {
             else -> "STRUK PEMBAYARAN PPOB"
         }
 
-        // 5. Kelompokkan baris kiri-kanan
-        val avgHeight = filteredLines.mapNotNull { it.boundingBox?.height() }.average()
-        val yTolerance = if (avgHeight.isNaN() || avgHeight <= 0) 28 else (avgHeight * 0.75).toInt()
+        val groupedRows = groupLinesByY(filteredLines)
 
-        val groupedRows = mutableListOf<MutableList<Text.Line>>()
-        for (line in filteredLines) {
-            val rowY = line.boundingBox?.centerY() ?: 0
-            val existingRow = groupedRows.find { row ->
-                val refY = row.first().boundingBox?.centerY() ?: 0
-                kotlin.math.abs(rowY - refY) <= yTolerance
-            }
-            if (existingRow != null) {
-                existingRow.add(line)
-            } else {
-                groupedRows.add(mutableListOf(line))
-            }
-        }
-
-        // 6. Ekstrak field agar bisa disusun sesuai urutan yang diinginkan
         var status = ""
         var waktu = ""
         var kirimKe = ""
@@ -211,7 +348,6 @@ class MainActivity : AppCompatActivity() {
 
             val gabung = teksBaris.joinToString(" ")
 
-            // Lewati "Jumlah Kirim Uang Shope" beserta nominal di bawahnya
             if (gabung.contains("Jumlah Kirim Uang", ignoreCase = true)) {
                 skipNextRp = true
                 sedangBacaOrderSn = false
@@ -222,13 +358,11 @@ class MainActivity : AppCompatActivity() {
                 if (gabung.contains("Rp", ignoreCase = true)) continue
             }
 
-            // Lewati "Rincian Referensi"
             if (gabung.contains("Rincian Referensi", ignoreCase = true)) {
                 sedangBacaOrderSn = false
                 continue
             }
 
-            // Ambil baris lanjutan Order SN (misal YCOW2UYVT3)
             if (sedangBacaOrderSn && teksBaris.size == 1 && !gabung.contains(" ")) {
                 orderSnLines.add(gabung)
                 continue
@@ -266,24 +400,16 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // 7. Susun hasil cetak sesuai urutan yang Anda minta
         val sb = StringBuilder()
         sb.appendLine(centerText("KEDAI LAMPUNG"))
         sb.appendLine(centerText(judulStruk))
         sb.appendLine("-".repeat(maxCharsPerLine))
 
-        if (status.isNotEmpty()) {
-            sb.appendLine(formatLeftRight("Status", status, maxCharsPerLine))
-        }
-        if (waktu.isNotEmpty()) {
-            sb.appendLine(formatLeftRight("Waktu", waktu, maxCharsPerLine))
-        }
+        if (status.isNotEmpty()) sb.appendLine(formatLeftRight("Status", status, maxCharsPerLine))
+        if (waktu.isNotEmpty()) sb.appendLine(formatLeftRight("Waktu", waktu, maxCharsPerLine))
         sb.appendLine("-".repeat(maxCharsPerLine))
 
-        // Bagian Kirim Ke, DANA: di kiri & nomor di kanan, Order SN di bawah DANA
-        if (kirimKe.isNotEmpty()) {
-            sb.appendLine(formatLeftRight("Kirim Ke", kirimKe.trim(), maxCharsPerLine))
-        }
+        if (kirimKe.isNotEmpty()) sb.appendLine(formatLeftRight("Kirim Ke", kirimKe.trim(), maxCharsPerLine))
         if (tujuanAkun.isNotEmpty()) {
             val label = if (tujuanAkun.contains(":")) {
                 tujuanAkun.substringBefore(":").trim() + ":"
@@ -304,12 +430,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        sb.appendLine() // Jarak kosong sebelum Metode Bayar
+        sb.appendLine()
 
-        // Bagian Metode Bayar, Biaya Admin, Total Bayar
-        if (metodeBayar.isNotEmpty()) {
-            sb.appendLine(formatLeftRight("Metode Bayar", metodeBayar, maxCharsPerLine))
-        }
+        if (metodeBayar.isNotEmpty()) sb.appendLine(formatLeftRight("Metode Bayar", metodeBayar, maxCharsPerLine))
         if (nominalAsli > 0L) {
             val totalBayar = nominalAsli + biayaAdmin
             sb.appendLine(formatLeftRight("Biaya Admin", formatRupiah(biayaAdmin), maxCharsPerLine))
@@ -319,8 +442,26 @@ class MainActivity : AppCompatActivity() {
         sb.appendLine("-".repeat(maxCharsPerLine))
         sb.appendLine(centerText("TERIMA KASIH"))
         sb.appendLine("\n\n")
-
         return sb.toString()
+    }
+
+    private fun groupLinesByY(lines: List<Text.Line>): MutableList<MutableList<Text.Line>> {
+        val avgHeight = lines.mapNotNull { it.boundingBox?.height() }.average()
+        val yTolerance = if (avgHeight.isNaN() || avgHeight <= 0) 28 else (avgHeight * 0.75).toInt()
+        val groupedRows = mutableListOf<MutableList<Text.Line>>()
+        for (line in lines) {
+            val rowY = line.boundingBox?.centerY() ?: 0
+            val existingRow = groupedRows.find { row ->
+                val refY = row.first().boundingBox?.centerY() ?: 0
+                kotlin.math.abs(rowY - refY) <= yTolerance
+            }
+            if (existingRow != null) {
+                existingRow.add(line)
+            } else {
+                groupedRows.add(mutableListOf(line))
+            }
+        }
+        return groupedRows
     }
 
     private fun isWatermarkMurni(t: String): Boolean {
@@ -389,10 +530,39 @@ class MainActivity : AppCompatActivity() {
         return result.toString()
     }
 
+    // Mengirim ke RawBT dengan dukungan ESC/POS untuk tag <<BESAR>>...<</BESAR>>
     private fun kirimKeRawBt(teks: String) {
         try {
-            val bytes = teks.toByteArray(StandardCharsets.UTF_8)
-            val base64Str = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            val out = ByteArrayOutputStream()
+
+            // Reset printer ke mode normal (ESC @)
+            out.write(byteArrayOf(0x1B, 0x40))
+
+            // Perintah ESC/POS: Tebal + Tinggi 2x (tetap 1 baris utuh di kertas 58mm)
+            val besarOn = byteArrayOf(
+                0x1B, 0x45, 0x01, // Bold ON
+                0x1D, 0x21, 0x01  // Double Height ON (ubah ke 0x11 jika mau lebar+tinggi 2x)
+            )
+            val besarOff = byteArrayOf(
+                0x1D, 0x21, 0x00, // Ukuran Normal
+                0x1B, 0x45, 0x00  // Bold OFF
+            )
+
+            for (baris in teks.split("\n")) {
+                if (baris.contains("<<BESAR>>") && baris.contains("<</BESAR>>")) {
+                    val isiToken = baris
+                        .replace("<<BESAR>>", "")
+                        .replace("<</BESAR>>", "")
+                        .trim()
+                    out.write(besarOn)
+                    out.write("$isiToken\n".toByteArray(StandardCharsets.UTF_8))
+                    out.write(besarOff)
+                } else {
+                    out.write("$baris\n".toByteArray(StandardCharsets.UTF_8))
+                }
+            }
+
+            val base64Str = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
             val uri = Uri.parse("rawbt:base64,$base64Str")
 
             val intent = Intent(Intent.ACTION_VIEW, uri).apply {
