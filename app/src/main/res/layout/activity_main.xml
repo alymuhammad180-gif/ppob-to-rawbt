@@ -19,6 +19,8 @@
         android:layout_height="0dp"
         android:layout_weight="1"
         android:background="#F2F2F2"
+        android:textColor="#000000"
+        android:textColorHint="#666666"
         android:fontFamily="monospace"
         android:gravity="top|start"
         android:hint="Bagikan gambar struk dari aplikasi PPOB ke aplikasi ini..."
