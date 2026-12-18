@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.Base64
 import android.widget.Button
 import android.widget.EditText
 import android.widget.Toast
@@ -107,7 +108,7 @@ class MainActivity : AppCompatActivity() {
                 true
             }
 
-            handleShareIntent(intent)
+            handleIncomingIntent(intent)
         } catch (e: Throwable) {
             val tv = android.widget.TextView(this).apply {
                 text = "ERROR:\n\n${e.stackTraceToString()}"
@@ -121,11 +122,33 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleShareIntent(intent)
+        handleIncomingIntent(intent)
     }
 
-    private fun handleShareIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_SEND && intent.type?.startsWith("image/") == true) {
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+
+        // 1. Jika menerima perintah cetak rawbt:base64,... dari aplikasi Kedai Lampung POS
+        if (intent.action == Intent.ACTION_VIEW && intent.data?.scheme.equals("rawbt", ignoreCase = true)) {
+            val rawUriString = intent.dataString ?: return
+            try {
+                val bytes = if (rawUriString.startsWith("rawbt:base64,", ignoreCase = true)) {
+                    val base64Data = rawUriString.substring("rawbt:base64,".length)
+                    Base64.decode(base64Data, Base64.DEFAULT)
+                } else {
+                    val plainText = Uri.decode(rawUriString.removePrefix("rawbt:"))
+                    plainText.toByteArray(StandardCharsets.UTF_8)
+                }
+                etPreview.setText("Menerima cetak dari POS...")
+                mulaiProsesCetakBluetooth(bytes)
+            } catch (e: Exception) {
+                Toast.makeText(this, "Data cetak POS tidak valid: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+            return
+        }
+
+        // 2. Jika menerima share gambar struk PPOB
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("image/") == true) {
             val imageUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
             } else {
@@ -256,7 +279,7 @@ class MainActivity : AppCompatActivity() {
                 val outputStream = socket.outputStream
                 outputStream.write(bytes)
                 outputStream.flush()
-                Thread.sleep(300) // Beri jeda singkat agar seluruh data terkirim ke printer
+                Thread.sleep(300)
 
                 runOnUiThread {
                     Toast.makeText(this, "Berhasil dicetak", Toast.LENGTH_SHORT).show()
