@@ -434,6 +434,7 @@ class MainActivity : AppCompatActivity() {
         if (metodeBayar.isNotEmpty()) sb.appendLine(formatLeftRight("Metode Bayar", metodeBayar, maxCharsPerLine))
         if (nominalAsli > 0L) {
             val totalBayar = nominalAsli + biayaAdmin
+            sb.appendLine(formatLeftRight("Jumlah Top Up", formatRupiah(nominalAsli), maxCharsPerLine))
             sb.appendLine(formatLeftRight("Biaya Admin", formatRupiah(biayaAdmin), maxCharsPerLine))
             sb.appendLine(formatLeftRight("Total Bayar", formatRupiah(totalBayar), maxCharsPerLine))
         }
