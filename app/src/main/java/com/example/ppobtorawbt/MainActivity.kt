@@ -1,21 +1,31 @@
 package com.example.ppobtorawbt
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothSocket
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.util.Base64
 import android.widget.Button
 import android.widget.EditText
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
+import java.util.UUID
 
 class MainActivity : AppCompatActivity() {
 
@@ -29,10 +39,40 @@ class MainActivity : AppCompatActivity() {
     // Biaya admin toko otomatis (ubah angkanya sesuai keinginan)
     private val biayaAdmin = 2000L
 
+    // Penyimpanan alamat printer Bluetooth yang dipilih
+    private val prefsName = "bt_printer_prefs"
+    private val keyPrinterAddress = "printer_address"
+    private val keyPrinterName = "printer_name"
+
+    // UUID standar Serial Port Profile (SPP) untuk printer thermal Bluetooth
+    private val sppUuid: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+
+    private var pendingBytesToPrint: ByteArray? = null
+    private var openPickerAfterPermission = false
+
     private val pickImageLauncher = registerForActivityResult(
         ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         uri?.let { prosesGambarOcr(it) }
+    }
+
+    private val requestBluetoothPermission = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { permissions ->
+        val granted = permissions.values.all { it }
+        if (granted) {
+            if (openPickerAfterPermission) {
+                openPickerAfterPermission = false
+                tampilkanPilihanPrinter()
+            } else {
+                pendingBytesToPrint?.let { bytes ->
+                    pendingBytesToPrint = null
+                    cetakKePrinterTersimpan(bytes)
+                }
+            }
+        } else {
+            Toast.makeText(this, "Izin Bluetooth diperlukan untuk mencetak", Toast.LENGTH_LONG).show()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -48,13 +88,23 @@ class MainActivity : AppCompatActivity() {
                 pickImageLauncher.launch("image/*")
             }
 
+            // Tekan biasa = langsung cetak ke printer Bluetooth tersimpan
             btnCetak.setOnClickListener {
                 val teksSiapCetak = etPreview.text.toString()
                 if (teksSiapCetak.isBlank()) {
                     Toast.makeText(this, "Tidak ada teks untuk dicetak", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
-                kirimKeRawBt(teksSiapCetak)
+                val bytes = susunByteEscPos(teksSiapCetak)
+                mulaiProsesCetakBluetooth(bytes)
+            }
+
+            // Tekan tahan tombol Cetak = ganti printer Bluetooth
+            btnCetak.setOnLongClickListener {
+                if (cekDanMintaIzinBluetooth(forPicker = true)) {
+                    tampilkanPilihanPrinter()
+                }
+                true
             }
 
             handleShareIntent(intent)
@@ -91,6 +141,144 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ==================== CETAK LANGSUNG BLUETOOTH (TANPA RAWBT) ====================
+    private fun cekDanMintaIzinBluetooth(forPicker: Boolean = false): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val connectGranted = ContextCompat.checkSelfPermission(
+                this, Manifest.permission.BLUETOOTH_CONNECT
+            ) == PackageManager.PERMISSION_GRANTED
+            val scanGranted = ContextCompat.checkSelfPermission(
+                this, Manifest.permission.BLUETOOTH_SCAN
+            ) == PackageManager.PERMISSION_GRANTED
+
+            if (!connectGranted || !scanGranted) {
+                openPickerAfterPermission = forPicker
+                requestBluetoothPermission.launch(
+                    arrayOf(
+                        Manifest.permission.BLUETOOTH_CONNECT,
+                        Manifest.permission.BLUETOOTH_SCAN
+                    )
+                )
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun getBluetoothAdapter(): BluetoothAdapter? {
+        val manager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        return manager?.adapter
+    }
+
+    private fun mulaiProsesCetakBluetooth(bytes: ByteArray) {
+        if (!cekDanMintaIzinBluetooth(forPicker = false)) {
+            pendingBytesToPrint = bytes
+            return
+        }
+        cetakKePrinterTersimpan(bytes)
+    }
+
+    private fun cetakKePrinterTersimpan(bytes: ByteArray) {
+        val prefs = getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        val savedAddress = prefs.getString(keyPrinterAddress, null)
+
+        if (savedAddress.isNullOrBlank()) {
+            pendingBytesToPrint = bytes
+            tampilkanPilihanPrinter()
+            return
+        }
+
+        val adapter = getBluetoothAdapter()
+        if (adapter == null || !adapter.isEnabled) {
+            Toast.makeText(this, "Nyalakan Bluetooth di HP terlebih dahulu", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        kirimBytesViaSocket(adapter, savedAddress, bytes)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun tampilkanPilihanPrinter() {
+        val adapter = getBluetoothAdapter()
+        if (adapter == null) {
+            Toast.makeText(this, "HP tidak mendukung Bluetooth", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!adapter.isEnabled) {
+            Toast.makeText(this, "Nyalakan Bluetooth di HP terlebih dahulu", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        val pairedDevices: List<BluetoothDevice> = adapter.bondedDevices?.toList().orEmpty()
+        if (pairedDevices.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("Belum Ada Printer")
+                .setMessage("Silakan hubungkan (pair) printer Bluetooth 58mm Anda dulu di Pengaturan Bluetooth HP.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+
+        val namaPerangkat = pairedDevices.map { "${it.name ?: "Printer"} (${it.address})" }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("Pilih Printer Bluetooth")
+            .setItems(namaPerangkat) { _, which ->
+                val device = pairedDevices[which]
+                getSharedPreferences(prefsName, Context.MODE_PRIVATE).edit()
+                    .putString(keyPrinterAddress, device.address)
+                    .putString(keyPrinterName, device.name ?: "Printer")
+                    .apply()
+
+                Toast.makeText(this, "Printer disimpan: ${device.name}", Toast.LENGTH_SHORT).show()
+
+                pendingBytesToPrint?.let { bytes ->
+                    pendingBytesToPrint = null
+                    kirimBytesViaSocket(adapter, device.address, bytes)
+                }
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun kirimBytesViaSocket(adapter: BluetoothAdapter, address: String, bytes: ByteArray) {
+        Toast.makeText(this, "Mencetak...", Toast.LENGTH_SHORT).show()
+
+        Thread {
+            var socket: BluetoothSocket? = null
+            try {
+                val device = adapter.getRemoteDevice(address)
+                socket = device.createRfcommSocketToServiceRecord(sppUuid)
+                adapter.cancelDiscovery()
+                socket.connect()
+
+                val outputStream = socket.outputStream
+                outputStream.write(bytes)
+                outputStream.flush()
+                Thread.sleep(300) // Beri jeda singkat agar seluruh data terkirim ke printer
+
+                runOnUiThread {
+                    Toast.makeText(this, "Berhasil dicetak", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(
+                        this,
+                        "Gagal cetak: ${e.message}. Pastikan printer menyala.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            } finally {
+                try {
+                    socket?.close()
+                } catch (_: Exception) {
+                }
+            }
+        }.start()
+    }
+
+    // ==================== OCR & FORMAT STRUK ====================
     private fun prosesGambarOcr(imageUri: Uri) {
         try {
             etPreview.setText("Sedang membaca struk...")
@@ -250,7 +438,6 @@ class MainActivity : AppCompatActivity() {
         if (jmlKwh.isNotEmpty()) sb.appendLine(formatLeftRight("JML KWH", jmlKwh, maxCharsPerLine))
         if (rpStroom.isNotEmpty()) sb.appendLine(formatLeftRight("RP STROOM/TOKEN", rpStroom, maxCharsPerLine))
 
-        // Angka STROOM/TOKEN ditandai <<BESAR>> agar dicetak Tebal + Lebar 2x + Tinggi 2x (2 baris)
         if (stroomToken.isNotEmpty()) {
             sb.appendLine()
             sb.appendLine("STROOM/TOKEN:")
@@ -444,6 +631,52 @@ class MainActivity : AppCompatActivity() {
         return sb.toString()
     }
 
+    private fun susunByteEscPos(teks: String): ByteArray {
+        val out = ByteArrayOutputStream()
+
+        // Reset printer ke mode normal (ESC @)
+        out.write(byteArrayOf(0x1B, 0x40))
+
+        // Perintah ESC/POS: Center + Tebal + Lebar 2x + Tinggi 2x (0x11)
+        val besarOn = byteArrayOf(
+            0x1B, 0x61, 0x01, // Center align
+            0x1B, 0x45, 0x01, // Bold ON
+            0x1D, 0x21, 0x11  // Double Width + Double Height
+        )
+        val besarOff = byteArrayOf(
+            0x1D, 0x21, 0x00, // Ukuran Normal
+            0x1B, 0x45, 0x00, // Bold OFF
+            0x1B, 0x61, 0x00  // Left align kembali
+        )
+
+        for (baris in teks.trimEnd().split("\n")) {
+            if (baris.contains("<<BESAR>>") && baris.contains("<</BESAR>>")) {
+                val isiToken = baris
+                    .replace("<<BESAR>>", "")
+                    .replace("<</BESAR>>", "")
+                    .trim()
+
+                out.write(besarOn)
+                val grup = isiToken.split(" ").filter { it.isNotBlank() }
+                if (grup.size >= 4) {
+                    val baris1 = grup.take(3).joinToString(" ")
+                    val baris2 = grup.drop(3).joinToString(" ")
+                    out.write("$baris1\n".toByteArray(StandardCharsets.UTF_8))
+                    out.write("$baris2\n".toByteArray(StandardCharsets.UTF_8))
+                } else {
+                    out.write("$isiToken\n".toByteArray(StandardCharsets.UTF_8))
+                }
+                out.write(besarOff)
+            } else {
+                out.write("$baris\n".toByteArray(StandardCharsets.UTF_8))
+            }
+        }
+
+        // Feed 2 baris saja agar pas di gerigi sobekan & hemat kertas
+        out.write(byteArrayOf(0x0A, 0x0A))
+        return out.toByteArray()
+    }
+
     private fun groupLinesByY(lines: List<Text.Line>): MutableList<MutableList<Text.Line>> {
         val avgHeight = lines.mapNotNull { it.boundingBox?.height() }.average()
         val yTolerance = if (avgHeight.isNaN() || avgHeight <= 0) 28 else (avgHeight * 0.75).toInt()
@@ -527,64 +760,5 @@ class MainActivity : AppCompatActivity() {
         }
         if (current.isNotEmpty()) result.append(current)
         return result.toString()
-    }
-
-    // Mengirim ke RawBT dengan dukungan ESC/POS & hemat kertas (trimEnd)
-    private fun kirimKeRawBt(teks: String) {
-        try {
-            val out = ByteArrayOutputStream()
-
-            // Reset printer ke mode normal (ESC @)
-            out.write(byteArrayOf(0x1B, 0x40))
-
-            // Perintah ESC/POS: Center + Tebal + Lebar 2x + Tinggi 2x (0x11)
-            val besarOn = byteArrayOf(
-                0x1B, 0x61, 0x01, // Center align
-                0x1B, 0x45, 0x01, // Bold ON
-                0x1D, 0x21, 0x11  // Double Width + Double Height
-            )
-            val besarOff = byteArrayOf(
-                0x1D, 0x21, 0x00, // Ukuran Normal
-                0x1B, 0x45, 0x00, // Bold OFF
-                0x1B, 0x61, 0x00  // Left align kembali
-            )
-
-            for (baris in teks.trimEnd().split("\n")) {
-                if (baris.contains("<<BESAR>>") && baris.contains("<</BESAR>>")) {
-                    val isiToken = baris
-                        .replace("<<BESAR>>", "")
-                        .replace("<</BESAR>>", "")
-                        .trim()
-
-                    out.write(besarOn)
-                    val grup = isiToken.split(" ").filter { it.isNotBlank() }
-                    if (grup.size >= 4) {
-                        val baris1 = grup.take(3).joinToString(" ")
-                        val baris2 = grup.drop(3).joinToString(" ")
-                        out.write("$baris1\n".toByteArray(StandardCharsets.UTF_8))
-                        out.write("$baris2\n".toByteArray(StandardCharsets.UTF_8))
-                    } else {
-                        out.write("$isiToken\n".toByteArray(StandardCharsets.UTF_8))
-                    }
-                    out.write(besarOff)
-                } else {
-                    out.write("$baris\n".toByteArray(StandardCharsets.UTF_8))
-                }
-            }
-
-            val base64Str = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-            val uri = Uri.parse("rawbt:base64,$base64Str")
-
-            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-                setPackage("ru.a402d.rawbtprinter")
-            }
-            startActivity(intent)
-        } catch (e: Exception) {
-            Toast.makeText(
-                this,
-                "Pastikan aplikasi RawBT sudah terinstal!",
-                Toast.LENGTH_LONG
-            ).show()
-        }
     }
 }
