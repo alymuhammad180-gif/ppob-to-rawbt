@@ -40,12 +40,14 @@
             </intent-filter>
         </activity>
 
-        <!-- Activity transparan khusus cetak diam-diam dari POS -->
+        <!-- Activity transparan khusus cetak diam-diam dari POS (terpisah dari MainActivity) -->
         <activity
             android:name=".PrintProxyActivity"
             android:exported="true"
             android:excludeFromRecents="true"
             android:noHistory="true"
+            android:taskAffinity=""
+            android:launchMode="singleInstance"
             android:theme="@android:style/Theme.Translucent.NoTitleBar">
 
             <intent-filter>
