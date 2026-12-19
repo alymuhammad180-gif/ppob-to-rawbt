@@ -8,6 +8,7 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -557,7 +558,6 @@ class MainActivity : AppCompatActivity() {
                 continue
             }
 
-            // Keluar dari blok Kirim Ke jika melewati batas vertikal atau ketemu label lain
             if (sedangBacaKirimKe) {
                 val isLabelBaru = gabung.startsWith("Waktu", ignoreCase = true) ||
                     gabung.startsWith("Metode", ignoreCase = true) ||
@@ -625,7 +625,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Cadangan nominal jika struk tidak punya label "Jumlah Pembayaran" (misal Rp 30.000 di atas)
         if (nominalAsli == 0L) {
             for (line in allLines) {
                 val t = line.text.trim()
