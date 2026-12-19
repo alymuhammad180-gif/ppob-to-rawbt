@@ -8,7 +8,6 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -469,6 +468,8 @@ class MainActivity : AppCompatActivity() {
             val t = line.text.trim()
             if (t.contains("Berhasil", ignoreCase = true) ||
                 t.contains("Waktu Selesai", ignoreCase = true) ||
+                t.contains("Diterima oleh Penerima", ignoreCase = true) ||
+                t.contains("Rincian Transfer", ignoreCase = true) ||
                 t.contains("Gagal", ignoreCase = true) ||
                 t.contains("Diproses", ignoreCase = true)
             ) {
@@ -486,7 +487,9 @@ class MainActivity : AppCompatActivity() {
                 t.contains("App Store", ignoreCase = true) ||
                 t.contains("Google Play", ignoreCase = true) ||
                 t.contains("telah berizin", ignoreCase = true) ||
-                t.contains("PT Airpay", ignoreCase = true)
+                t.contains("PT Airpay", ignoreCase = true) ||
+                t.contains("Rincian Promo", ignoreCase = true) ||
+                t.contains("Dilindungi oleh", ignoreCase = true)
             ) {
                 endY = (line.boundingBox?.top ?: Int.MAX_VALUE) - 10
                 break
@@ -518,7 +521,7 @@ class MainActivity : AppCompatActivity() {
 
         var status = ""
         var waktu = ""
-        var kirimKe = ""
+        val kirimKeLines = mutableListOf<String>()
         var tujuanAkun = ""
         val orderSnLines = mutableListOf<String>()
         var metodeBayar = ""
@@ -526,6 +529,8 @@ class MainActivity : AppCompatActivity() {
 
         var skipNextRp = false
         var sedangBacaOrderSn = false
+        var sedangBacaKirimKe = false
+        var kirimKeY = 0
 
         for (row in groupedRows) {
             row.sortBy { it.boundingBox?.left ?: 0 }
@@ -533,10 +538,12 @@ class MainActivity : AppCompatActivity() {
             if (teksBaris.isEmpty()) continue
 
             val gabung = teksBaris.joinToString(" ")
+            val rowY = row.first().boundingBox?.centerY() ?: 0
 
             if (gabung.contains("Jumlah Kirim Uang", ignoreCase = true)) {
                 skipNextRp = true
                 sedangBacaOrderSn = false
+                sedangBacaKirimKe = false
                 continue
             }
             if (skipNextRp) {
@@ -546,7 +553,22 @@ class MainActivity : AppCompatActivity() {
 
             if (gabung.contains("Rincian Referensi", ignoreCase = true)) {
                 sedangBacaOrderSn = false
+                sedangBacaKirimKe = false
                 continue
+            }
+
+            // Keluar dari blok Kirim Ke jika melewati batas vertikal atau ketemu label lain
+            if (sedangBacaKirimKe) {
+                val isLabelBaru = gabung.startsWith("Waktu", ignoreCase = true) ||
+                    gabung.startsWith("Metode", ignoreCase = true) ||
+                    gabung.startsWith("Jumlah", ignoreCase = true) ||
+                    gabung.startsWith("Order SN", ignoreCase = true) ||
+                    gabung.startsWith("Rincian", ignoreCase = true) ||
+                    gabung.startsWith("Lihat", ignoreCase = true) ||
+                    (rowY - kirimKeY) > 190
+                if (isLabelBaru) {
+                    sedangBacaKirimKe = false
+                }
             }
 
             if (sedangBacaOrderSn && teksBaris.size == 1 && !gabung.contains(" ")) {
@@ -557,19 +579,36 @@ class MainActivity : AppCompatActivity() {
             }
 
             when {
-                gabung.equals("Berhasil", ignoreCase = true) -> {
+                gabung.equals("Berhasil", ignoreCase = true) ||
+                    gabung.contains("Diterima oleh Penerima", ignoreCase = true) -> {
                     status = "Berhasil"
                 }
-                gabung.startsWith("Waktu Selesai:", ignoreCase = true) -> {
-                    waktu = gabung.substringAfter(":").trim()
+                gabung.startsWith("Waktu Selesai", ignoreCase = true) -> {
+                    waktu = if (gabung.contains(":")) {
+                        gabung.substringAfter(":").trim()
+                    } else {
+                        teksBaris.drop(1).joinToString(" ").trim()
+                    }
                 }
-                teksBaris.size >= 2 && teksBaris[0].equals("Kirim Ke", ignoreCase = true) -> {
-                    kirimKe = teksBaris.drop(1).joinToString(" ")
+                gabung.startsWith("Kirim Ke", ignoreCase = true) -> {
+                    sedangBacaKirimKe = true
+                    kirimKeY = rowY
+                    val sisa = gabung.removePrefix("Kirim Ke").trim()
+                    if (sisa.isNotEmpty()) {
+                        if (sisa.startsWith("DANA", true) || sisa.startsWith("OVO", true) || sisa.startsWith("GOPAY", true)) {
+                            tujuanAkun = sisa.replace(Regex(":\\s*"), ": ").trim()
+                        } else {
+                            kirimKeLines.add(sisa)
+                        }
+                    }
                 }
                 gabung.startsWith("DANA", ignoreCase = true) ||
                     gabung.startsWith("OVO", ignoreCase = true) ||
                     gabung.startsWith("GOPAY", ignoreCase = true) -> {
                     tujuanAkun = gabung.replace(Regex(":\\s*"), ": ").trim()
+                }
+                sedangBacaKirimKe -> {
+                    kirimKeLines.add(gabung)
                 }
                 teksBaris.size >= 2 && teksBaris[0].contains("Metode Pembayaran", ignoreCase = true) -> {
                     metodeBayar = teksBaris.drop(1).joinToString(" ")
@@ -586,6 +625,20 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // Cadangan nominal jika struk tidak punya label "Jumlah Pembayaran" (misal Rp 30.000 di atas)
+        if (nominalAsli == 0L) {
+            for (line in allLines) {
+                val t = line.text.trim()
+                if (t.matches(Regex("^Rp\\s*[0-9.]+$", RegexOption.IGNORE_CASE))) {
+                    val nilai = ambilAngka(t)
+                    if (nilai > 0L) {
+                        nominalAsli = nilai
+                        break
+                    }
+                }
+            }
+        }
+
         val sb = StringBuilder()
         sb.appendLine(centerText("KEDAI LAMPUNG"))
         sb.appendLine(centerText(judulStruk))
@@ -595,7 +648,11 @@ class MainActivity : AppCompatActivity() {
         if (waktu.isNotEmpty()) sb.appendLine(formatLeftRight("Waktu", waktu, maxCharsPerLine))
         sb.appendLine("-".repeat(maxCharsPerLine))
 
-        if (kirimKe.isNotEmpty()) sb.appendLine(formatLeftRight("Kirim Ke", kirimKe.trim(), maxCharsPerLine))
+        if (kirimKeLines.isNotEmpty()) {
+            sb.appendLine("Kirim Ke:")
+            val gabunganNama = kirimKeLines.joinToString(" ").replace(Regex("\\s+"), " ").trim()
+            sb.appendLine(wrapText(gabunganNama, maxCharsPerLine))
+        }
         if (tujuanAkun.isNotEmpty()) {
             val label = if (tujuanAkun.contains(":")) {
                 tujuanAkun.substringBefore(":").trim() + ":"
