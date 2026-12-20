@@ -744,7 +744,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Ambil semua teks di area Kirim Ke dengan rentang Y lebih longgar agar nama terpotong tidak hilang
         val kirimKeCandidates = allLines
             .filter { line ->
                 val box = line.boundingBox ?: return@filter false
@@ -761,12 +760,15 @@ class MainActivity : AppCompatActivity() {
         val kirimKeParts = mutableListOf<String>()
         for (line in kirimKeCandidates) {
             val t = bersihkanWatermark(line.text)
-            if (t.matches(Regex("^(GoPay|GOPAY|GO-PAY|DANA|OVO|ShopeePay|LinkAja)\\s*:?.*", RegexOption.IGNORE_CASE))) {
+            val isTujuanDenganNomor = t.matches(
+                Regex("^(GoPay|GOPAY|GO-PAY|DANA|OVO|ShopeePay|LinkAja)\\s*:\\s*\\S+.*", RegexOption.IGNORE_CASE)
+            )
+            if (isTujuanDenganNomor) {
                 tujuanAkun = t.replace(Regex(":\\s*"), ": ").trim()
             } else if (t.matches(Regex("^\\d{8,16}$"))) {
                 if (tujuanAkun.isNotEmpty() && !tujuanAkun.contains(Regex("\\d"))) {
                     tujuanAkun = "$tujuanAkun $t"
-                } else {
+                } else if (!kirimKeParts.contains(t)) {
                     kirimKeParts.add(t)
                 }
             } else if (!isWatermarkMurni(t)) {
@@ -802,7 +804,6 @@ class MainActivity : AppCompatActivity() {
                 ?.let { ambilAngka(it) } ?: 0L
         }
 
-        // Ambil Order SN lalu bersihkan sisa watermark ShopeePay/Shopee
         val orderSnParts = allLines
             .filter { line ->
                 val box = line.boundingBox ?: return@filter false
