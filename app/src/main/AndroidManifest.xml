@@ -38,6 +38,13 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="image/*" />
             </intent-filter>
+
+            <!-- Menerima Share PDF terpisah agar tidak disaring share sheet -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/pdf" />
+            </intent-filter>
         </activity>
 
         <!-- Activity transparan khusus cetak diam-diam dari POS (terpisah dari MainActivity) -->
@@ -53,7 +60,7 @@
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
+                <category android:name="android:BROWSABLE" />
                 <data android:scheme="rawbt" />
             </intent-filter>
         </activity>
