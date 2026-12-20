@@ -42,6 +42,9 @@ class MainActivity : AppCompatActivity() {
     // Biaya admin toko otomatis (ubah angkanya sesuai keinginan)
     private val biayaAdmin = 2000L
 
+    // Biaya admin bank untuk struk tagihan (default Rp1.000)
+    private val adminBankDefault = 1000L
+
     // Penyimpanan alamat printer Bluetooth yang dipilih
     private val prefsName = "bt_printer_prefs"
     private val keyPrinterAddress = "printer_address"
@@ -484,6 +487,7 @@ class MainActivity : AppCompatActivity() {
         var periode = ""
         var tanggal = ""
         var jumlahTagihan = 0L
+        var adminBank = adminBankDefault
 
         for (row in groupedRows) {
             row.sortBy { it.boundingBox?.left ?: 0 }
@@ -521,6 +525,11 @@ class MainActivity : AppCompatActivity() {
                     val angkaStr = if (parts.size >= 2) parts.drop(1).joinToString(" ") else gabung
                     jumlahTagihan = ambilAngka(angkaStr)
                 }
+                gabung.contains("Biaya Admin", ignoreCase = true) -> {
+                    val angkaStr = if (parts.size >= 2) parts.drop(1).joinToString(" ") else gabung
+                    val parsed = ambilAngka(angkaStr)
+                    if (parsed > 0L) adminBank = parsed
+                }
             }
         }
 
@@ -544,8 +553,9 @@ class MainActivity : AppCompatActivity() {
         sb.appendLine()
 
         if (jumlahTagihan > 0L) {
-            val totalBayar = jumlahTagihan + biayaAdmin
+            val totalBayar = jumlahTagihan + adminBank + biayaAdmin
             sb.appendLine(formatLeftRight("Tagihan", formatRupiah(jumlahTagihan), maxCharsPerLine))
+            sb.appendLine(formatLeftRight("Admin Bank", formatRupiah(adminBank), maxCharsPerLine))
             sb.appendLine(formatLeftRight("Biaya Admin", formatRupiah(biayaAdmin), maxCharsPerLine))
             sb.appendLine(formatLeftRight("Total Bayar", formatRupiah(totalBayar), maxCharsPerLine))
         }
