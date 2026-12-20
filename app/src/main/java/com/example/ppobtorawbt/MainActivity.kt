@@ -9,6 +9,9 @@ import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -50,10 +53,10 @@ class MainActivity : AppCompatActivity() {
     private var pendingBytesToPrint: ByteArray? = null
     private var openPickerAfterPermission = false
 
-    private val pickImageLauncher = registerForActivityResult(
-        ActivityResultContracts.GetContent()
+    private val pickFileLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
-        uri?.let { prosesGambarOcr(it) }
+        uri?.let { prosesFileOcr(it) }
     }
 
     private val requestBluetoothPermission = registerForActivityResult(
@@ -85,7 +88,7 @@ class MainActivity : AppCompatActivity() {
             btnCetak = findViewById(R.id.btnCetak)
 
             btnPilihGambar.setOnClickListener {
-                pickImageLauncher.launch("image/*")
+                pickFileLauncher.launch(arrayOf("image/*", "application/pdf"))
             }
 
             // Tekan biasa = langsung cetak ke printer Bluetooth tersimpan
@@ -125,20 +128,125 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleShareIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_SEND && intent.type?.startsWith("image/") == true) {
-            val imageUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-            } else {
-                @Suppress("DEPRECATION")
-                intent.getParcelableExtra(Intent.EXTRA_STREAM)
-            }
+        if (intent?.action == Intent.ACTION_SEND) {
+            val mime = intent.type.orEmpty()
+            if (mime.startsWith("image/") || mime.equals("application/pdf", ignoreCase = true)) {
+                val fileUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
 
-            if (imageUri != null) {
-                prosesGambarOcr(imageUri)
-            } else {
-                Toast.makeText(this, "Gagal mengambil gambar", Toast.LENGTH_SHORT).show()
+                if (fileUri != null) {
+                    prosesFileOcr(fileUri, mime)
+                } else {
+                    Toast.makeText(this, "Gagal mengambil file", Toast.LENGTH_SHORT).show()
+                }
             }
         }
+    }
+
+    private fun prosesFileOcr(fileUri: Uri, mimeOverride: String? = null) {
+        val mime = mimeOverride ?: contentResolver.getType(fileUri).orEmpty()
+        val isPdf = mime.equals("application/pdf", ignoreCase = true) ||
+            fileUri.toString().endsWith(".pdf", ignoreCase = true)
+
+        if (isPdf) {
+            prosesPdfOcr(fileUri)
+        } else {
+            prosesGambarOcr(fileUri)
+        }
+    }
+
+    private fun prosesPdfOcr(pdfUri: Uri) {
+        etPreview.setText("Sedang membaca PDF...")
+        Thread {
+            var pfd: android.os.ParcelFileDescriptor? = null
+            var renderer: PdfRenderer? = null
+            val bitmaps = mutableListOf<Bitmap>()
+            try {
+                pfd = contentResolver.openFileDescriptor(pdfUri, "r")
+                    ?: throw IllegalStateException("File PDF tidak bisa dibuka")
+                renderer = PdfRenderer(pfd)
+
+                val pageCount = renderer.pageCount
+                if (pageCount <= 0) {
+                    throw IllegalStateException("PDF kosong")
+                }
+
+                // Render maksimal 3 halaman pertama agar tetap ringan di HP
+                val maxPages = minOf(pageCount, 3)
+                for (i in 0 until maxPages) {
+                    val page = renderer.openPage(i)
+                    val scale = 2.0f
+                    val width = (page.width * scale).toInt().coerceAtLeast(1)
+                    val height = (page.height * scale).toInt().coerceAtLeast(1)
+                    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                    bitmap.eraseColor(Color.WHITE)
+                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                    page.close()
+                    bitmaps.add(bitmap)
+                }
+
+                val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+                val combinedLines = mutableListOf<Text.Line>()
+                var yOffset = 0
+
+                fun processPage(index: Int) {
+                    if (index >= bitmaps.size) {
+                        runOnUiThread {
+                            if (combinedLines.isEmpty()) {
+                                etPreview.setText("")
+                                Toast.makeText(this, "Teks PDF tidak terbaca", Toast.LENGTH_LONG).show()
+                            } else {
+                                val hasilRapi = formatStrukFromLines(combinedLines)
+                                etPreview.setText(hasilRapi)
+                            }
+                        }
+                        return
+                    }
+
+                    val bmp = bitmaps[index]
+                    val inputImage = InputImage.fromBitmap(bmp, 0)
+                    recognizer.process(inputImage)
+                        .addOnSuccessListener { visionText ->
+                            for (block in visionText.textBlocks) {
+                                for (line in block.lines) {
+                                    line.boundingBox?.let { box ->
+                                        box.offset(0, yOffset)
+                                    }
+                                    combinedLines.add(line)
+                                }
+                            }
+                            yOffset += bmp.height + 40
+                            processPage(index + 1)
+                        }
+                        .addOnFailureListener { e ->
+                            runOnUiThread {
+                                etPreview.setText("")
+                                Toast.makeText(this, "OCR PDF Gagal: ${e.message}", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                }
+
+                runOnUiThread { processPage(0) }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    etPreview.setText("")
+                    Toast.makeText(this, "Error baca PDF: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            } finally {
+                try {
+                    renderer?.close()
+                } catch (_: Exception) {
+                }
+                try {
+                    pfd?.close()
+                } catch (_: Exception) {
+                }
+            }
+        }.start()
     }
 
     // ==================== CETAK LANGSUNG BLUETOOTH (TANPA RAWBT) ====================
@@ -305,7 +413,11 @@ class MainActivity : AppCompatActivity() {
         for (block in visionText.textBlocks) {
             allLines.addAll(block.lines)
         }
-        allLines.sortBy { it.boundingBox?.centerY() ?: 0 }
+        return formatStrukFromLines(allLines)
+    }
+
+    private fun formatStrukFromLines(lines: List<Text.Line>): String {
+        val allLines = lines.sortedBy { it.boundingBox?.centerY() ?: 0 }
 
         val rawFullText = allLines.joinToString(" ") { it.text }.uppercase()
         val isTokenPln = rawFullText.contains("STROOM") ||
