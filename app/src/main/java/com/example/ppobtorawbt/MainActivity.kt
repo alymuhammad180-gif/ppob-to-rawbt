@@ -175,7 +175,6 @@ class MainActivity : AppCompatActivity() {
                     throw IllegalStateException("PDF kosong")
                 }
 
-                // Render maksimal 3 halaman pertama agar tetap ringan di HP
                 val maxPages = minOf(pageCount, 3)
                 for (i in 0 until maxPages) {
                     val page = renderer.openPage(i)
@@ -418,19 +417,142 @@ class MainActivity : AppCompatActivity() {
 
     private fun formatStrukFromLines(lines: List<Text.Line>): String {
         val allLines = lines.sortedBy { it.boundingBox?.centerY() ?: 0 }
-
         val rawFullText = allLines.joinToString(" ") { it.text }.uppercase()
+
         val isTokenPln = rawFullText.contains("STROOM") ||
             rawFullText.contains("LISTRIK PRABAYAR") ||
             rawFullText.contains("NO METER") ||
             rawFullText.contains("IDPEL") ||
             rawFullText.contains("TARIF/DAYA")
 
-        return if (isTokenPln) {
-            formatStrukTokenPln(allLines)
-        } else {
-            formatStrukEwallet(allLines)
+        val isTagihan = rawFullText.contains("TAGIHAN") ||
+            rawFullText.contains("NO.PELANGGAN") ||
+            rawFullText.contains("NO PELANGGAN") ||
+            rawFullText.contains("PERIODE TAGIHAN") ||
+            rawFullText.contains("JUMLAH TAGIHAN") ||
+            rawFullText.contains("TELKOM") ||
+            rawFullText.contains("INDIHOME") ||
+            rawFullText.contains("PDAM") ||
+            rawFullText.contains("BPJS")
+
+        return when {
+            isTokenPln -> formatStrukTokenPln(allLines)
+            isTagihan -> formatStrukTagihan(allLines)
+            else -> formatStrukEwallet(allLines)
         }
+    }
+
+    // ==================== FORMAT KHUSUS TAGIHAN (TELKOM, PDAM, BPJS, DLL) ====================
+    private fun formatStrukTagihan(allLines: List<Text.Line>): String {
+        var startY = Int.MIN_VALUE
+        for (line in allLines) {
+            val t = line.text.trim()
+            if (t.contains("Struk Pembayaran", ignoreCase = true) ||
+                t.contains("No. Pesanan", ignoreCase = true) ||
+                t.contains("Produk", ignoreCase = true)
+            ) {
+                startY = (line.boundingBox?.top ?: 0) - 20
+                break
+            }
+        }
+
+        var endY = Int.MAX_VALUE
+        for (line in allLines) {
+            val t = line.text.trim()
+            if (t.contains("Biaya-biaya yang ditagihkan", ignoreCase = true) ||
+                t.contains("Nota ini sah", ignoreCase = true) ||
+                t.contains("PT Shopee", ignoreCase = true) ||
+                t.contains("NPWP", ignoreCase = true)
+            ) {
+                endY = (line.boundingBox?.top ?: Int.MAX_VALUE) - 10
+                break
+            }
+        }
+
+        val filteredLines = allLines.filter { line ->
+            val y = line.boundingBox?.centerY() ?: 0
+            y in startY..endY && line.text.trim().isNotBlank()
+        }
+
+        val groupedRows = groupLinesByY(filteredLines)
+
+        var judulTagihan = "STRUK TAGIHAN"
+        var noPesanan = ""
+        var produk = ""
+        var noPelanggan = ""
+        var nama = ""
+        var periode = ""
+        var tanggal = ""
+        var jumlahTagihan = 0L
+
+        for (row in groupedRows) {
+            row.sortBy { it.boundingBox?.left ?: 0 }
+            val parts = row.map { it.text.trim().removePrefix("|").trim() }.filter { it.isNotBlank() }
+            if (parts.isEmpty()) continue
+            val gabung = parts.joinToString(" ")
+
+            when {
+                gabung.contains("Struk Pembayaran", ignoreCase = true) -> {
+                    judulTagihan = gabung.uppercase()
+                }
+                gabung.contains("No. Pesanan", ignoreCase = true) -> {
+                    noPesanan = gabung.substringAfter(":").trim()
+                }
+                gabung.startsWith("Produk", ignoreCase = true) -> {
+                    produk = if (parts.size >= 2) parts.drop(1).joinToString(" ") else gabung.removePrefix("Produk").trim()
+                }
+                gabung.contains("Pelanggan", ignoreCase = true) -> {
+                    noPelanggan = if (parts.size >= 2) {
+                        parts.drop(1).joinToString(" ")
+                    } else {
+                        gabung.replace(Regex("No\\.?\\s*Pelanggan", RegexOption.IGNORE_CASE), "").trim()
+                    }
+                }
+                gabung.startsWith("Nama", ignoreCase = true) && !gabung.contains("International", true) -> {
+                    nama = if (parts.size >= 2) parts.drop(1).joinToString(" ") else gabung.removePrefix("Nama").trim()
+                }
+                gabung.contains("Periode Tagihan", ignoreCase = true) -> {
+                    periode = if (parts.size >= 2) parts.drop(1).joinToString(" ") else gabung.replace("Periode Tagihan", "", true).trim()
+                }
+                gabung.contains("Tanggal Transaksi", ignoreCase = true) -> {
+                    tanggal = if (parts.size >= 2) parts.drop(1).joinToString(" ") else gabung.replace("Tanggal Transaksi", "", true).trim()
+                }
+                gabung.contains("Jumlah Tagihan", ignoreCase = true) -> {
+                    val angkaStr = if (parts.size >= 2) parts.drop(1).joinToString(" ") else gabung
+                    jumlahTagihan = ambilAngka(angkaStr)
+                }
+            }
+        }
+
+        val sb = StringBuilder()
+        sb.appendLine(centerText("KEDAI LAMPUNG"))
+        sb.appendLine(centerText(wrapText(judulTagihan, maxCharsPerLine)))
+        sb.appendLine("-".repeat(maxCharsPerLine))
+
+        if (noPesanan.isNotEmpty()) {
+            sb.appendLine("No. Pesanan:")
+            sb.appendLine(wrapText(noPesanan, maxCharsPerLine))
+        }
+        if (tanggal.isNotEmpty()) sb.appendLine(formatLeftRight("Tanggal", tanggal, maxCharsPerLine))
+        sb.appendLine("-".repeat(maxCharsPerLine))
+
+        if (produk.isNotEmpty()) sb.appendLine(formatLeftRight("Produk", produk, maxCharsPerLine))
+        if (noPelanggan.isNotEmpty()) sb.appendLine(formatLeftRight("No. Pelanggan", noPelanggan, maxCharsPerLine))
+        if (nama.isNotEmpty()) sb.appendLine(formatLeftRight("Nama", nama, maxCharsPerLine))
+        if (periode.isNotEmpty()) sb.appendLine(formatLeftRight("Periode", periode, maxCharsPerLine))
+
+        sb.appendLine()
+
+        if (jumlahTagihan > 0L) {
+            val totalBayar = jumlahTagihan + biayaAdmin
+            sb.appendLine(formatLeftRight("Tagihan", formatRupiah(jumlahTagihan), maxCharsPerLine))
+            sb.appendLine(formatLeftRight("Biaya Admin", formatRupiah(biayaAdmin), maxCharsPerLine))
+            sb.appendLine(formatLeftRight("Total Bayar", formatRupiah(totalBayar), maxCharsPerLine))
+        }
+
+        sb.appendLine("-".repeat(maxCharsPerLine))
+        sb.appendLine(centerText("TERIMA KASIH"))
+        return sb.toString()
     }
 
     // ==================== FORMAT KHUSUS TOKEN PLN ====================
