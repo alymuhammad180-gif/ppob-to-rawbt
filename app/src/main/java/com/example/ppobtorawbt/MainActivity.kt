@@ -698,47 +698,7 @@ class MainActivity : AppCompatActivity() {
 
     // ==================== FORMAT KHUSUS E-WALLET (DANA, OVO, GOPAY, DLL) ====================
     private fun formatStrukEwallet(allLines: List<Text.Line>): String {
-        var startY = Int.MIN_VALUE
-        for (line in allLines) {
-            val t = line.text.trim()
-            if (t.contains("Berhasil", ignoreCase = true) ||
-                t.contains("Waktu Selesai", ignoreCase = true) ||
-                t.contains("Diterima oleh Penerima", ignoreCase = true) ||
-                t.contains("Rincian Transfer", ignoreCase = true) ||
-                t.contains("Gagal", ignoreCase = true) ||
-                t.contains("Diproses", ignoreCase = true)
-            ) {
-                startY = (line.boundingBox?.top ?: 0) - 20
-                break
-            }
-        }
-
-        var endY = Int.MAX_VALUE
-        for (line in allLines) {
-            val t = line.text.trim()
-            if (t.contains("Download Aplikasi", ignoreCase = true) ||
-                t.contains("Pasti Gratis", ignoreCase = true) ||
-                t.contains("Download on the", ignoreCase = true) ||
-                t.contains("App Store", ignoreCase = true) ||
-                t.contains("Google Play", ignoreCase = true) ||
-                t.contains("telah berizin", ignoreCase = true) ||
-                t.contains("PT Airpay", ignoreCase = true) ||
-                t.contains("Rincian Promo", ignoreCase = true) ||
-                t.contains("Dilindungi oleh", ignoreCase = true)
-            ) {
-                endY = (line.boundingBox?.top ?: Int.MAX_VALUE) - 10
-                break
-            }
-        }
-
-        val filteredLines = allLines.filter { line ->
-            val y = line.boundingBox?.centerY() ?: 0
-            val inBox = y in startY..endY
-            val clean = bersihkanWatermark(line.text)
-            inBox && clean.isNotBlank() && !isWatermarkMurni(clean)
-        }
-
-        val fullTextUpper = filteredLines.joinToString(" ") { it.text }.uppercase()
+        val fullTextUpper = allLines.joinToString(" ") { it.text }.uppercase()
         val judulStruk = when {
             fullTextUpper.contains("GOPAY") || fullTextUpper.contains("GO-PAY") -> "STRUK TOP UP GOPAY"
             fullTextUpper.contains("DANA") -> "STRUK TOP UP DANA"
@@ -752,139 +712,110 @@ class MainActivity : AppCompatActivity() {
             else -> "STRUK PEMBAYARAN PPOB"
         }
 
-        // Gunakan toleransi vertikal lebih ketat agar baris terpotong seperti GOPAY TOPU-F... / KXXXXXXX tidak tergabung/tertimpa
-        val groupedRows = groupLinesByY(filteredLines, factor = 0.45)
+        val status = if (allLines.any { it.text.contains("Berhasil", true) || it.text.contains("Diterima oleh Penerima", true) }) {
+            "Berhasil"
+        } else {
+            ""
+        }
 
-        var status = ""
         var waktu = ""
-        val kirimKeLines = mutableListOf<String>()
-        var tujuanAkun = ""
-        val orderSnLines = mutableListOf<String>()
         var metodeBayar = ""
         var nominalAsli = 0L
 
-        var skipNextRp = false
-        var sedangBacaOrderSn = false
-        var sedangBacaKirimKe = false
-        var kirimKeY = 0
-        var orderSnY = 0
+        val kirimKeLabelLine = allLines.firstOrNull { it.text.trim().startsWith("Kirim Ke", true) }
+        val metodeLabelLine = allLines.firstOrNull { it.text.trim().contains("Metode Pembayaran", true) }
+        val orderSnLabelLine = allLines.firstOrNull { it.text.trim().contains("Order SN", true) }
+        val endSectionLine = allLines.firstOrNull {
+            val t = it.text.trim()
+            t.contains("Download Aplikasi", true) ||
+                t.contains("Pasti Gratis", true) ||
+                t.contains("Rincian Promo", true)
+        }
 
+        val kirimKeY = kirimKeLabelLine?.boundingBox?.centerY() ?: Int.MIN_VALUE
+        val metodeY = metodeLabelLine?.boundingBox?.centerY() ?: Int.MAX_VALUE
+        val orderSnY = orderSnLabelLine?.boundingBox?.centerY() ?: Int.MAX_VALUE
+        val endY = endSectionLine?.boundingBox?.top ?: Int.MAX_VALUE
+
+        // Ambil baris waktu
+        for (line in allLines) {
+            val t = line.text.trim()
+            if (t.startsWith("Waktu Selesai", true)) {
+                waktu = if (t.contains(":")) t.substringAfter(":").trim() else ""
+            }
+        }
+
+        // Ambil semua teks di area Kirim Ke (antara Kirim Ke dan Metode Pembayaran) tanpa buang karena watermark
+        val kirimKeCandidates = allLines
+            .filter { line ->
+                val box = line.boundingBox ?: return@filter false
+                val y = box.centerY()
+                val t = bersihkanWatermark(line.text)
+                t.isNotBlank() &&
+                    !t.equals("Kirim Ke", true) &&
+                    y >= (kirimKeY - 25) &&
+                    y < (metodeY - 15) &&
+                    box.left > 120
+            }
+            .sortedWith(compareBy({ it.boundingBox?.top ?: 0 }, { it.boundingBox?.left ?: 0 }))
+
+        var tujuanAkun = ""
+        val kirimKeParts = mutableListOf<String>()
+        for (line in kirimKeCandidates) {
+            val t = bersihkanWatermark(line.text)
+            if (t.matches(Regex("^(GoPay|GOPAY|GO-PAY|DANA|OVO|ShopeePay|LinkAja)\\s*:?.*", RegexOption.IGNORE_CASE))) {
+                tujuanAkun = t.replace(Regex(":\\s*"), ": ").trim()
+            } else if (t.matches(Regex("^\\d{8,16}$"))) {
+                if (tujuanAkun.isNotEmpty() && !tujuanAkun.contains(Regex("\\d"))) {
+                    tujuanAkun = "$tujuanAkun $t"
+                } else {
+                    kirimKeParts.add(t)
+                }
+            } else if (!isWatermarkMurni(t)) {
+                kirimKeParts.add(t)
+            }
+        }
+
+        // Ambil Metode Pembayaran & Jumlah Pembayaran
+        val groupedRows = groupLinesByY(allLines, factor = 0.65)
         for (row in groupedRows) {
             row.sortBy { it.boundingBox?.left ?: 0 }
-            val teksBaris = row.map { bersihkanWatermark(it.text) }.filter { it.isNotBlank() }
-            if (teksBaris.isEmpty()) continue
+            val parts = row.map { bersihkanWatermark(it.text) }.filter { it.isNotBlank() }
+            if (parts.isEmpty()) continue
+            val gabung = parts.joinToString(" ")
 
-            val gabung = teksBaris.joinToString(" ")
-            val rowY = row.first().boundingBox?.centerY() ?: 0
-
-            if (gabung.contains("Jumlah Kirim Uang", ignoreCase = true)) {
-                skipNextRp = true
-                sedangBacaOrderSn = false
-                sedangBacaKirimKe = false
-                continue
+            if (waktu.isEmpty() && gabung.startsWith("Waktu Selesai", true)) {
+                waktu = parts.drop(1).joinToString(" ").trim()
             }
-            if (skipNextRp) {
-                skipNextRp = false
-                if (gabung.contains("Rp", ignoreCase = true)) continue
+            if (parts.size >= 2 && parts[0].contains("Metode Pembayaran", true)) {
+                metodeBayar = parts.drop(1).joinToString(" ")
             }
-
-            if (gabung.contains("Rincian Referensi", ignoreCase = true)) {
-                sedangBacaOrderSn = false
-                sedangBacaKirimKe = false
-                continue
-            }
-
-            val isAkunLine = gabung.startsWith("DANA", ignoreCase = true) ||
-                gabung.startsWith("OVO", ignoreCase = true) ||
-                gabung.startsWith("GOPAY", ignoreCase = true) ||
-                gabung.startsWith("GO-PAY", ignoreCase = true)
-
-            if (sedangBacaKirimKe) {
-                val isLabelBaru = gabung.startsWith("Waktu", ignoreCase = true) ||
-                    gabung.startsWith("Metode", ignoreCase = true) ||
-                    gabung.startsWith("Jumlah", ignoreCase = true) ||
-                    gabung.startsWith("Order SN", ignoreCase = true) ||
-                    gabung.startsWith("Rincian", ignoreCase = true) ||
-                    gabung.startsWith("Lihat", ignoreCase = true) ||
-                    isAkunLine ||
-                    (rowY - kirimKeY) > 260
-                if (isLabelBaru) {
-                    sedangBacaKirimKe = false
-                }
-            }
-
-            if (sedangBacaOrderSn) {
-                val isEndSn = gabung.startsWith("Download", ignoreCase = true) ||
-                    gabung.startsWith("Pasti Gratis", ignoreCase = true) ||
-                    gabung.startsWith("Metode", ignoreCase = true) ||
-                    gabung.startsWith("Jumlah", ignoreCase = true) ||
-                    (rowY - orderSnY) > 160
-                if (isEndSn) {
-                    sedangBacaOrderSn = false
-                } else {
-                    orderSnLines.add(gabung)
-                    continue
-                }
-            }
-
-            when {
-                gabung.equals("Berhasil", ignoreCase = true) ||
-                    gabung.contains("Diterima oleh Penerima", ignoreCase = true) -> {
-                    status = "Berhasil"
-                }
-                gabung.startsWith("Waktu Selesai", ignoreCase = true) -> {
-                    waktu = if (gabung.contains(":")) {
-                        gabung.substringAfter(":").trim()
-                    } else {
-                        teksBaris.drop(1).joinToString(" ").trim()
-                    }
-                }
-                gabung.startsWith("Kirim Ke", ignoreCase = true) -> {
-                    sedangBacaKirimKe = true
-                    kirimKeY = rowY
-                    val sisa = gabung.removePrefix("Kirim Ke").trim()
-                    if (sisa.isNotEmpty()) {
-                        if (sisa.startsWith("DANA", true) || sisa.startsWith("OVO", true) || sisa.startsWith("GOPAY", true)) {
-                            tujuanAkun = sisa.replace(Regex(":\\s*"), ": ").trim()
-                        } else {
-                            kirimKeLines.add(sisa)
-                        }
-                    }
-                }
-                isAkunLine && gabung.contains(":") -> {
-                    tujuanAkun = gabung.replace(Regex(":\\s*"), ": ").trim()
-                }
-                sedangBacaKirimKe -> {
-                    kirimKeLines.add(gabung)
-                }
-                teksBaris.size >= 2 && teksBaris[0].contains("Metode Pembayaran", ignoreCase = true) -> {
-                    metodeBayar = teksBaris.drop(1).joinToString(" ")
-                }
-                teksBaris.size >= 2 && teksBaris[0].contains("Jumlah Pembayaran", ignoreCase = true) -> {
-                    nominalAsli = ambilAngka(teksBaris[1])
-                }
-                gabung.contains("Order SN", ignoreCase = true) -> {
-                    sedangBacaOrderSn = true
-                    orderSnY = rowY
-                    if (teksBaris.size >= 2) {
-                        orderSnLines.add(teksBaris.drop(1).joinToString(" "))
-                    }
-                }
+            if (parts.size >= 2 && parts[0].contains("Jumlah Pembayaran", true)) {
+                nominalAsli = ambilAngka(parts[1])
             }
         }
 
         if (nominalAsli == 0L) {
-            for (line in allLines) {
-                val t = line.text.trim()
-                if (t.matches(Regex("^Rp\\s*[0-9.]+$", RegexOption.IGNORE_CASE))) {
-                    val nilai = ambilAngka(t)
-                    if (nilai > 0L) {
-                        nominalAsli = nilai
-                        break
-                    }
-                }
-            }
+            nominalAsli = allLines
+                .map { it.text.trim() }
+                .firstOrNull { it.matches(Regex("^Rp\\s*[0-9.]+$", RegexOption.IGNORE_CASE)) }
+                ?.let { ambilAngka(it) } ?: 0L
         }
+
+        // Ambil Order SN murni (hanya karakter alfanumerik/kode SN di area Order SN)
+        val orderSnParts = allLines
+            .filter { line ->
+                val box = line.boundingBox ?: return@filter false
+                val y = box.centerY()
+                val t = line.text.trim()
+                y >= (orderSnY - 25) &&
+                    y < endY &&
+                    box.left > 150 &&
+                    !t.contains("Order SN", true) &&
+                    t.matches(Regex("^[A-Za-z0-9]{4,}$"))
+            }
+            .sortedWith(compareBy({ it.boundingBox?.top ?: 0 }, { it.boundingBox?.left ?: 0 }))
+            .map { it.text.trim() }
 
         val sb = StringBuilder()
         sb.appendLine(centerText("KEDAI LAMPUNG"))
@@ -895,9 +826,9 @@ class MainActivity : AppCompatActivity() {
         if (waktu.isNotEmpty()) sb.appendLine(formatLeftRight("Waktu", waktu, maxCharsPerLine))
         sb.appendLine("-".repeat(maxCharsPerLine))
 
-        if (kirimKeLines.isNotEmpty()) {
+        if (kirimKeParts.isNotEmpty()) {
             sb.appendLine("Kirim Ke:")
-            val gabunganNama = kirimKeLines.joinToString(" ").replace(Regex("\\s+"), " ").trim()
+            val gabunganNama = kirimKeParts.joinToString(" ").replace(Regex("\\s+"), " ").trim()
             sb.appendLine(wrapText(gabunganNama, maxCharsPerLine))
         }
         if (tujuanAkun.isNotEmpty()) {
@@ -913,9 +844,9 @@ class MainActivity : AppCompatActivity() {
             }
             sb.appendLine(formatLeftRight(label, nomor, maxCharsPerLine))
         }
-        if (orderSnLines.isNotEmpty()) {
+        if (orderSnParts.isNotEmpty()) {
             sb.appendLine("Order SN:")
-            val gabunganSn = orderSnLines.joinToString("").replace(Regex("\\s+"), "").trim()
+            val gabunganSn = orderSnParts.joinToString("").trim()
             sb.appendLine(wrapText(gabunganSn, maxCharsPerLine))
         }
 
