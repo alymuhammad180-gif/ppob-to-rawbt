@@ -696,7 +696,7 @@ class MainActivity : AppCompatActivity() {
         return sb.toString()
     }
 
-    // ==================== FORMAT KHUSUS E-WALLET (DANA, OVO, DLL) ====================
+    // ==================== FORMAT KHUSUS E-WALLET (DANA, OVO, GOPAY, DLL) ====================
     private fun formatStrukEwallet(allLines: List<Text.Line>): String {
         var startY = Int.MIN_VALUE
         for (line in allLines) {
@@ -740,9 +740,9 @@ class MainActivity : AppCompatActivity() {
 
         val fullTextUpper = filteredLines.joinToString(" ") { it.text }.uppercase()
         val judulStruk = when {
+            fullTextUpper.contains("GOPAY") || fullTextUpper.contains("GO-PAY") -> "STRUK TOP UP GOPAY"
             fullTextUpper.contains("DANA") -> "STRUK TOP UP DANA"
             fullTextUpper.contains("OVO") -> "STRUK TOP UP OVO"
-            fullTextUpper.contains("GOPAY") || fullTextUpper.contains("GO-PAY") -> "STRUK TOP UP GOPAY"
             fullTextUpper.contains("SHOPEEPAY") -> "STRUK TOP UP SHOPEEPAY"
             fullTextUpper.contains("LINKAJA") -> "STRUK TOP UP LINKAJA"
             fullTextUpper.contains("PDAM") -> "STRUK BAYAR PDAM"
@@ -752,7 +752,8 @@ class MainActivity : AppCompatActivity() {
             else -> "STRUK PEMBAYARAN PPOB"
         }
 
-        val groupedRows = groupLinesByY(filteredLines)
+        // Gunakan toleransi vertikal lebih ketat agar baris terpotong seperti GOPAY TOPU-F... / KXXXXXXX tidak tergabung/tertimpa
+        val groupedRows = groupLinesByY(filteredLines, factor = 0.45)
 
         var status = ""
         var waktu = ""
@@ -766,6 +767,7 @@ class MainActivity : AppCompatActivity() {
         var sedangBacaOrderSn = false
         var sedangBacaKirimKe = false
         var kirimKeY = 0
+        var orderSnY = 0
 
         for (row in groupedRows) {
             row.sortBy { it.boundingBox?.left ?: 0 }
@@ -792,6 +794,11 @@ class MainActivity : AppCompatActivity() {
                 continue
             }
 
+            val isAkunLine = gabung.startsWith("DANA", ignoreCase = true) ||
+                gabung.startsWith("OVO", ignoreCase = true) ||
+                gabung.startsWith("GOPAY", ignoreCase = true) ||
+                gabung.startsWith("GO-PAY", ignoreCase = true)
+
             if (sedangBacaKirimKe) {
                 val isLabelBaru = gabung.startsWith("Waktu", ignoreCase = true) ||
                     gabung.startsWith("Metode", ignoreCase = true) ||
@@ -799,17 +806,25 @@ class MainActivity : AppCompatActivity() {
                     gabung.startsWith("Order SN", ignoreCase = true) ||
                     gabung.startsWith("Rincian", ignoreCase = true) ||
                     gabung.startsWith("Lihat", ignoreCase = true) ||
-                    (rowY - kirimKeY) > 190
+                    isAkunLine ||
+                    (rowY - kirimKeY) > 260
                 if (isLabelBaru) {
                     sedangBacaKirimKe = false
                 }
             }
 
-            if (sedangBacaOrderSn && teksBaris.size == 1 && !gabung.contains(" ")) {
-                orderSnLines.add(gabung)
-                continue
-            } else if (sedangBacaOrderSn && teksBaris.size > 1) {
-                sedangBacaOrderSn = false
+            if (sedangBacaOrderSn) {
+                val isEndSn = gabung.startsWith("Download", ignoreCase = true) ||
+                    gabung.startsWith("Pasti Gratis", ignoreCase = true) ||
+                    gabung.startsWith("Metode", ignoreCase = true) ||
+                    gabung.startsWith("Jumlah", ignoreCase = true) ||
+                    (rowY - orderSnY) > 160
+                if (isEndSn) {
+                    sedangBacaOrderSn = false
+                } else {
+                    orderSnLines.add(gabung)
+                    continue
+                }
             }
 
             when {
@@ -836,9 +851,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
-                gabung.startsWith("DANA", ignoreCase = true) ||
-                    gabung.startsWith("OVO", ignoreCase = true) ||
-                    gabung.startsWith("GOPAY", ignoreCase = true) -> {
+                isAkunLine && gabung.contains(":") -> {
                     tujuanAkun = gabung.replace(Regex(":\\s*"), ": ").trim()
                 }
                 sedangBacaKirimKe -> {
@@ -852,6 +865,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 gabung.contains("Order SN", ignoreCase = true) -> {
                     sedangBacaOrderSn = true
+                    orderSnY = rowY
                     if (teksBaris.size >= 2) {
                         orderSnLines.add(teksBaris.drop(1).joinToString(" "))
                     }
@@ -901,9 +915,8 @@ class MainActivity : AppCompatActivity() {
         }
         if (orderSnLines.isNotEmpty()) {
             sb.appendLine("Order SN:")
-            for (sn in orderSnLines) {
-                sb.appendLine(wrapText(sn.trim(), maxCharsPerLine))
-            }
+            val gabunganSn = orderSnLines.joinToString("").replace(Regex("\\s+"), "").trim()
+            sb.appendLine(wrapText(gabunganSn, maxCharsPerLine))
         }
 
         sb.appendLine()
@@ -967,9 +980,9 @@ class MainActivity : AppCompatActivity() {
         return out.toByteArray()
     }
 
-    private fun groupLinesByY(lines: List<Text.Line>): MutableList<MutableList<Text.Line>> {
+    private fun groupLinesByY(lines: List<Text.Line>, factor: Double = 0.75): MutableList<MutableList<Text.Line>> {
         val avgHeight = lines.mapNotNull { it.boundingBox?.height() }.average()
-        val yTolerance = if (avgHeight.isNaN() || avgHeight <= 0) 28 else (avgHeight * 0.75).toInt()
+        val yTolerance = if (avgHeight.isNaN() || avgHeight <= 0) 28 else (avgHeight * factor).toInt().coerceAtLeast(12)
         val groupedRows = mutableListOf<MutableList<Text.Line>>()
         for (line in lines) {
             val rowY = line.boundingBox?.centerY() ?: 0
