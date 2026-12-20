@@ -737,7 +737,6 @@ class MainActivity : AppCompatActivity() {
         val orderSnY = orderSnLabelLine?.boundingBox?.centerY() ?: Int.MAX_VALUE
         val endY = endSectionLine?.boundingBox?.top ?: Int.MAX_VALUE
 
-        // Ambil baris waktu
         for (line in allLines) {
             val t = line.text.trim()
             if (t.startsWith("Waktu Selesai", true)) {
@@ -745,7 +744,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Ambil semua teks di area Kirim Ke (antara Kirim Ke dan Metode Pembayaran) tanpa buang karena watermark
+        // Ambil semua teks di area Kirim Ke dengan rentang Y lebih longgar agar nama terpotong tidak hilang
         val kirimKeCandidates = allLines
             .filter { line ->
                 val box = line.boundingBox ?: return@filter false
@@ -753,9 +752,8 @@ class MainActivity : AppCompatActivity() {
                 val t = bersihkanWatermark(line.text)
                 t.isNotBlank() &&
                     !t.equals("Kirim Ke", true) &&
-                    y >= (kirimKeY - 25) &&
-                    y < (metodeY - 15) &&
-                    box.left > 120
+                    y >= (kirimKeY - 80) &&
+                    y < (metodeY - 5)
             }
             .sortedWith(compareBy({ it.boundingBox?.top ?: 0 }, { it.boundingBox?.left ?: 0 }))
 
@@ -772,11 +770,13 @@ class MainActivity : AppCompatActivity() {
                     kirimKeParts.add(t)
                 }
             } else if (!isWatermarkMurni(t)) {
-                kirimKeParts.add(t)
+                val cleanPart = t.replace(Regex("^(Kirim Ke|Metode Pembayaran)\\s*", RegexOption.IGNORE_CASE), "").trim()
+                if (cleanPart.isNotEmpty() && !kirimKeParts.contains(cleanPart)) {
+                    kirimKeParts.add(cleanPart)
+                }
             }
         }
 
-        // Ambil Metode Pembayaran & Jumlah Pembayaran
         val groupedRows = groupLinesByY(allLines, factor = 0.65)
         for (row in groupedRows) {
             row.sortBy { it.boundingBox?.left ?: 0 }
@@ -802,7 +802,7 @@ class MainActivity : AppCompatActivity() {
                 ?.let { ambilAngka(it) } ?: 0L
         }
 
-        // Ambil Order SN murni (hanya karakter alfanumerik/kode SN di area Order SN)
+        // Ambil Order SN lalu bersihkan sisa watermark ShopeePay/Shopee
         val orderSnParts = allLines
             .filter { line ->
                 val box = line.boundingBox ?: return@filter false
@@ -815,7 +815,8 @@ class MainActivity : AppCompatActivity() {
                     t.matches(Regex("^[A-Za-z0-9]{4,}$"))
             }
             .sortedWith(compareBy({ it.boundingBox?.top ?: 0 }, { it.boundingBox?.left ?: 0 }))
-            .map { it.text.trim() }
+            .map { bersihkanWatermark(it.text).replace(Regex("ShopeePay|Shopee", RegexOption.IGNORE_CASE), "").trim() }
+            .filter { it.isNotBlank() }
 
         val sb = StringBuilder()
         sb.appendLine(centerText("KEDAI LAMPUNG"))
