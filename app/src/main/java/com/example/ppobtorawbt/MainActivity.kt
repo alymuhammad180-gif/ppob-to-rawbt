@@ -438,11 +438,125 @@ class MainActivity : AppCompatActivity() {
             rawFullText.contains("PDAM") ||
             rawFullText.contains("BPJS")
 
+        val isQrisTarikTunai = rawFullText.contains("RRN") ||
+            rawFullText.contains("CUSTOMER PAN") ||
+            rawFullText.contains("MERCHANT PAN") ||
+            rawFullText.contains("NAMA ACQUIRER") ||
+            rawFullText.contains("ID TRANSAKSI") ||
+            rawFullText.contains("TERIMA PEMBAYARAN")
+
         return when {
             isTokenPln -> formatStrukTokenPln(allLines)
             isTagihan -> formatStrukTagihan(allLines)
+            isQrisTarikTunai -> formatStrukQris(allLines)
             else -> formatStrukEwallet(allLines)
         }
+    }
+
+    // ==================== FORMAT KHUSUS QRIS / TARIK TUNAI ====================
+    private fun formatStrukQris(allLines: List<Text.Line>): String {
+        val groupedRows = groupLinesByY(allLines, factor = 0.65)
+
+        var nominal = 0L
+        var status = ""
+        var waktu = ""
+        var dari = ""
+        var acquirer = ""
+        var merchant = ""
+        var rrn = ""
+        var idTransaksi = ""
+
+        val linesSorted = allLines.sortedWith(compareBy({ it.boundingBox?.top ?: 0 }, { it.boundingBox?.left ?: 0 }))
+        for (i in linesSorted.indices) {
+            val t = linesSorted[i].text.trim()
+            if (nominal == 0L && t.matches(Regex("^Rp\\s*[0-9.]+$", RegexOption.IGNORE_CASE))) {
+                nominal = ambilAngka(t)
+            }
+            if (status.isEmpty() && t.contains("Berhasil", true)) {
+                status = "Berhasil"
+            }
+            if (waktu.isEmpty() && (t.contains("•") || t.matches(Regex(".*\\d{1,2}:\\d{2}.*")))) {
+                waktu = t.replace("•", "-").trim()
+            }
+            if (dari.isEmpty() && t.startsWith("Terima Pembayaran dari", true)) {
+                val sisa = t.removePrefix("Terima Pembayaran dari").trim()
+                val lanjutan = linesSorted.getOrNull(i + 1)?.text?.trim().orEmpty()
+                dari = if (lanjutan.startsWith("**") || lanjutan.contains("KHA", true)) {
+                    "$sisa $lanjutan".trim()
+                } else {
+                    sisa
+                }
+            }
+        }
+
+        for (row in groupedRows) {
+            row.sortBy { it.boundingBox?.left ?: 0 }
+            val parts = row.map { it.text.trim() }.filter { it.isNotBlank() }
+            if (parts.isEmpty()) continue
+            val gabung = parts.joinToString(" ")
+            val value = if (parts.size >= 2) parts.drop(1).joinToString(" ") else ""
+
+            when {
+                gabung.equals("Nama Acquirer", true) && value.isEmpty() -> {
+                    val idx = groupedRows.indexOf(row)
+                    acquirer = groupedRows.getOrNull(idx + 1)?.firstOrNull()?.text?.trim().orEmpty()
+                }
+                gabung.startsWith("Nama Acquirer", true) -> acquirer = value
+
+                gabung.equals("Nama Merchant", true) && value.isEmpty() -> {
+                    val idx = groupedRows.indexOf(row)
+                    merchant = groupedRows.getOrNull(idx + 1)?.firstOrNull()?.text?.trim().orEmpty()
+                }
+                gabung.startsWith("Nama Merchant", true) -> merchant = value
+
+                gabung.equals("RRN", true) && value.isEmpty() -> {
+                    val idx = groupedRows.indexOf(row)
+                    rrn = groupedRows.getOrNull(idx + 1)?.firstOrNull()?.text?.trim().orEmpty()
+                }
+                gabung.startsWith("RRN", true) -> rrn = value
+
+                gabung.equals("ID Transaksi", true) && value.isEmpty() -> {
+                    val idx = groupedRows.indexOf(row)
+                    idTransaksi = groupedRows.getOrNull(idx + 1)?.firstOrNull()?.text?.trim().orEmpty()
+                }
+                gabung.startsWith("ID Transaksi", true) -> idTransaksi = value
+            }
+        }
+
+        val sb = StringBuilder()
+        sb.appendLine(centerText("KEDAI LAMPUNG"))
+        sb.appendLine(centerText("STRUK QRIS / TARIK TUNAI"))
+        sb.appendLine("-".repeat(maxCharsPerLine))
+
+        if (status.isNotEmpty()) sb.appendLine(formatLeftRight("Status", status, maxCharsPerLine))
+        if (waktu.isNotEmpty()) sb.appendLine(formatLeftRight("Waktu", waktu, maxCharsPerLine))
+        sb.appendLine("-".repeat(maxCharsPerLine))
+
+        if (dari.isNotEmpty()) {
+            sb.appendLine("Dari:")
+            sb.appendLine(wrapText(dari, maxCharsPerLine))
+        }
+        if (acquirer.isNotEmpty()) sb.appendLine(formatLeftRight("Acquirer", acquirer, maxCharsPerLine))
+        if (merchant.isNotEmpty()) sb.appendLine(formatLeftRight("Merchant", merchant, maxCharsPerLine))
+        if (rrn.isNotEmpty()) sb.appendLine(formatLeftRight("RRN", rrn, maxCharsPerLine))
+        if (idTransaksi.isNotEmpty()) {
+            sb.appendLine("ID Transaksi:")
+            sb.appendLine(wrapText(idTransaksi, maxCharsPerLine))
+        }
+
+        sb.appendLine()
+
+        if (nominal > 0L) {
+            // Untuk tarik tunai: tunai diserahkan = nominal - biayaAdmin; ubah ke (nominal + biayaAdmin) jika ingin menambah admin
+            val totalDiserahkan = (nominal - biayaAdmin).coerceAtLeast(0L)
+            sb.appendLine(formatLeftRight("Nominal", formatRupiah(nominal), maxCharsPerLine))
+            sb.appendLine(formatLeftRight("Biaya Admin", formatRupiah(biayaAdmin), maxCharsPerLine))
+            sb.appendLine(formatLeftRight("Total", formatRupiah(totalDiserahkan), maxCharsPerLine))
+        }
+
+        sb.appendLine("-".repeat(maxCharsPerLine))
+        sb.appendLine(centerText("TERIMA KASIH"))
+        return sb.toString()
     }
 
     // ==================== FORMAT KHUSUS TAGIHAN (TELKOM, PDAM, BPJS, DLL) ====================
