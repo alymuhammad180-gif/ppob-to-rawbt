@@ -15,6 +15,7 @@ import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.Toast
@@ -33,6 +34,7 @@ import java.util.UUID
 class MainActivity : AppCompatActivity() {
 
     private lateinit var etPreview: EditText
+    private lateinit var btnAdminMode: Button
     private lateinit var btnPilihGambar: Button
     private lateinit var btnCetak: Button
 
@@ -44,6 +46,10 @@ class MainActivity : AppCompatActivity() {
 
     // Biaya admin bank untuk struk tagihan (default Rp1.000)
     private val adminBankDefault = 1000L
+
+    // Mode admin khusus QRIS / Tarik Tunai: true = Admin Dalam, false = Admin Luar
+    private var isAdminDalamQris = true
+    private var lastQrisLines: List<Text.Line>? = null
 
     // Penyimpanan alamat printer Bluetooth yang dipilih
     private val prefsName = "bt_printer_prefs"
@@ -87,8 +93,14 @@ class MainActivity : AppCompatActivity() {
             setContentView(R.layout.activity_main)
 
             etPreview = findViewById(R.id.etPreview)
+            btnAdminMode = findViewById(R.id.btnAdminMode)
             btnPilihGambar = findViewById(R.id.btnPilihGambar)
             btnCetak = findViewById(R.id.btnCetak)
+
+            updateAdminModeButtonLabel()
+            btnAdminMode.setOnClickListener {
+                tampilkanDropUpAdminQris()
+            }
 
             btnPilihGambar.setOnClickListener {
                 pickFileLauncher.launch(arrayOf("image/*", "application/pdf"))
@@ -122,6 +134,36 @@ class MainActivity : AppCompatActivity() {
             }
             setContentView(android.widget.ScrollView(this).apply { addView(tv) })
         }
+    }
+
+    private fun updateAdminModeButtonLabel() {
+        btnAdminMode.text = if (isAdminDalamQris) "Admin Dalam ▲" else "Admin Luar ▲"
+    }
+
+    private fun tampilkanDropUpAdminQris() {
+        val options = arrayOf("Admin Dalam", "Admin Luar")
+        val checkedIndex = if (isAdminDalamQris) 0 else 1
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Mode Admin QRIS / Tarik Tunai")
+            .setSingleChoiceItems(options, checkedIndex) { dlg, which ->
+                isAdminDalamQris = (which == 0)
+                updateAdminModeButtonLabel()
+                lastQrisLines?.let { lines ->
+                    etPreview.setText(formatStrukQris(lines))
+                }
+                dlg.dismiss()
+            }
+            .setNegativeButton("Batal", null)
+            .create()
+
+        dialog.window?.let { window ->
+            window.setGravity(android.view.Gravity.BOTTOM)
+            val params = window.attributes
+            params.y = btnAdminMode.height + btnCetak.height + 140
+            window.attributes = params
+        }
+        dialog.show()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -446,10 +488,26 @@ class MainActivity : AppCompatActivity() {
             rawFullText.contains("TERIMA PEMBAYARAN")
 
         return when {
-            isTokenPln -> formatStrukTokenPln(allLines)
-            isTagihan -> formatStrukTagihan(allLines)
-            isQrisTarikTunai -> formatStrukQris(allLines)
-            else -> formatStrukEwallet(allLines)
+            isTokenPln -> {
+                lastQrisLines = null
+                btnAdminMode.visibility = View.GONE
+                formatStrukTokenPln(allLines)
+            }
+            isTagihan -> {
+                lastQrisLines = null
+                btnAdminMode.visibility = View.GONE
+                formatStrukTagihan(allLines)
+            }
+            isQrisTarikTunai -> {
+                lastQrisLines = allLines
+                btnAdminMode.visibility = View.VISIBLE
+                formatStrukQris(allLines)
+            }
+            else -> {
+                lastQrisLines = null
+                btnAdminMode.visibility = View.GONE
+                formatStrukEwallet(allLines)
+            }
         }
     }
 
@@ -547,10 +605,10 @@ class MainActivity : AppCompatActivity() {
         sb.appendLine()
 
         if (nominal > 0L) {
-            // Untuk tarik tunai: tunai diserahkan = nominal - biayaAdmin; ubah ke (nominal + biayaAdmin) jika ingin menambah admin
-            val totalDiserahkan = (nominal - biayaAdmin).coerceAtLeast(0L)
+            val adminAktif = if (isAdminDalamQris) biayaAdmin else 0L
+            val totalDiserahkan = (nominal - adminAktif).coerceAtLeast(0L)
             sb.appendLine(formatLeftRight("Nominal", formatRupiah(nominal), maxCharsPerLine))
-            sb.appendLine(formatLeftRight("Biaya Admin", formatRupiah(biayaAdmin), maxCharsPerLine))
+            sb.appendLine(formatLeftRight("Biaya Admin", formatRupiah(adminAktif), maxCharsPerLine))
             sb.appendLine(formatLeftRight("Total", formatRupiah(totalDiserahkan), maxCharsPerLine))
         }
 
