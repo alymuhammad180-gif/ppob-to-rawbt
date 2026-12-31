@@ -9,39 +9,44 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Pratinjau Struk (32 Karakter/Baris)"
-        android:textSize="16sp"
+        android:textSize="18sp"
         android:textStyle="bold"
-        android:layout_marginBottom="8dp" />
+        android:layout_marginBottom="10dp" />
 
     <EditText
         android:id="@+id/etPreview"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:background="#F2F2F2"
-        android:textColor="#000000"
-        android:textColorHint="#666666"
-        android:fontFamily="monospace"
         android:gravity="top|start"
-        android:hint="Bagikan gambar struk dari aplikasi PPOB ke aplikasi ini..."
-        android:inputType="textMultiLine|textNoSuggestions"
-        android:padding="12dp"
+        android:inputType="textMultiLine"
+        android:typeface="monospace"
         android:textSize="13sp"
-        android:scrollbars="vertical" />
+        android:padding="12dp"
+        android:background="@android:drawable/edit_text" />
+
+    <!-- Drop-up khusus QRIS / Tarik Tunai (muncul otomatis saat struk QRIS/Tarik Tunai) -->
+    <Button
+        android:id="@+id/btnAdminMode"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:text="Admin Dalam ▲"
+        android:visibility="gone" />
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
-        android:layout_marginTop="12dp">
+        android:layout_marginTop="12dp"
+        android:gravity="center">
 
         <Button
             android:id="@+id/btnPilihGambar"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:layout_marginEnd="6dp"
-            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_marginEnd="8dp"
             android:text="Pilih Galeri" />
 
         <Button
@@ -49,7 +54,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:layout_marginStart="6dp"
+            android:layout_marginStart="8dp"
             android:text="Cetak RawBT" />
     </LinearLayout>
 
