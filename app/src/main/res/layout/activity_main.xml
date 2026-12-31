@@ -22,8 +22,9 @@
         android:inputType="textMultiLine"
         android:typeface="monospace"
         android:textSize="13sp"
+        android:textColor="#111111"
         android:padding="12dp"
-        android:background="@android:drawable/edit_text" />
+        android:background="#FFFFFF" />
 
     <!-- Drop-up khusus QRIS / Tarik Tunai (muncul otomatis saat struk QRIS/Tarik Tunai) -->
     <Button
