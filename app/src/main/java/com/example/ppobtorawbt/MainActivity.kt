@@ -18,6 +18,7 @@ import android.os.Bundle
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.PopupMenu
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -141,29 +142,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun tampilkanDropUpAdminQris() {
-        val options = arrayOf("Admin Dalam", "Admin Luar")
-        val checkedIndex = if (isAdminDalamQris) 0 else 1
+        val popup = PopupMenu(this, btnAdminMode)
+        popup.menu.add(0, 1, 0, if (isAdminDalamQris) "✓ Admin Dalam" else "Admin Dalam")
+        popup.menu.add(0, 2, 1, if (!isAdminDalamQris) "✓ Admin Luar" else "Admin Luar")
 
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Mode Admin QRIS / Tarik Tunai")
-            .setSingleChoiceItems(options, checkedIndex) { dlg, which ->
-                isAdminDalamQris = (which == 0)
-                updateAdminModeButtonLabel()
-                lastQrisLines?.let { lines ->
-                    etPreview.setText(formatStrukQris(lines))
-                }
-                dlg.dismiss()
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                1 -> isAdminDalamQris = true
+                2 -> isAdminDalamQris = false
             }
-            .setNegativeButton("Batal", null)
-            .create()
-
-        dialog.window?.let { window ->
-            window.setGravity(android.view.Gravity.BOTTOM)
-            val params = window.attributes
-            params.y = btnAdminMode.height + btnCetak.height + 140
-            window.attributes = params
+            updateAdminModeButtonLabel()
+            lastQrisLines?.let { lines ->
+                etPreview.setText(formatStrukQris(lines))
+            }
+            true
         }
-        dialog.show()
+        popup.show()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -398,34 +392,54 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, "Mencetak...", Toast.LENGTH_SHORT).show()
 
         Thread {
-            var socket: BluetoothSocket? = null
-            try {
-                val device = adapter.getRemoteDevice(address)
-                socket = device.createRfcommSocketToServiceRecord(sppUuid)
-                adapter.cancelDiscovery()
-                socket.connect()
-
-                val outputStream = socket.outputStream
-                outputStream.write(bytes)
-                outputStream.flush()
-                Thread.sleep(300)
-
-                runOnUiThread {
-                    Toast.makeText(this, "Berhasil dicetak", Toast.LENGTH_SHORT).show()
-                }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    Toast.makeText(
-                        this,
-                        "Gagal cetak: ${e.message}. Pastikan printer menyala.",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            } finally {
+            var lastError: Exception? = null
+            for (attempt in 1..2) {
+                var socket: BluetoothSocket? = null
                 try {
-                    socket?.close()
-                } catch (_: Exception) {
+                    val device = adapter.getRemoteDevice(address)
+                    adapter.cancelDiscovery()
+
+                    socket = try {
+                        device.createRfcommSocketToServiceRecord(sppUuid).apply { connect() }
+                    } catch (_: Exception) {
+                        val fallback = device.javaClass
+                            .getMethod("createRfcommSocket", Int::class.java)
+                            .invoke(device, 1) as BluetoothSocket
+                        fallback.also { it.connect() }
+                    }
+
+                    val outputStream = socket.outputStream
+                    val chunkSize = 256
+                    var offset = 0
+                    while (offset < bytes.size) {
+                        val len = minOf(chunkSize, bytes.size - offset)
+                        outputStream.write(bytes, offset, len)
+                        outputStream.flush()
+                        offset += len
+                        Thread.sleep(25)
+                    }
+                    Thread.sleep(350)
+
+                    runOnUiThread {
+                        Toast.makeText(this, "Berhasil dicetak", Toast.LENGTH_SHORT).show()
+                    }
+                    return@Thread
+                } catch (e: Exception) {
+                    lastError = e
+                    try {
+                        socket?.close()
+                    } catch (_: Exception) {
+                    }
+                    if (attempt == 1) Thread.sleep(400)
                 }
+            }
+
+            runOnUiThread {
+                Toast.makeText(
+                    this,
+                    "Gagal cetak: ${lastError?.message}. Cek pair, baterai & jarak printer.",
+                    Toast.LENGTH_LONG
+                ).show()
             }
         }.start()
     }
