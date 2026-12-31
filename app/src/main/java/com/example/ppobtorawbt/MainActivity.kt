@@ -408,7 +408,8 @@ class MainActivity : AppCompatActivity() {
                         fallback.also { it.connect() }
                     }
 
-                    val outputStream = socket.outputStream
+                    val activeSocket = socket ?: throw IllegalStateException("Socket Bluetooth kosong")
+                    val outputStream = activeSocket.outputStream
                     val chunkSize = 256
                     var offset = 0
                     while (offset < bytes.size) {
@@ -431,6 +432,11 @@ class MainActivity : AppCompatActivity() {
                     } catch (_: Exception) {
                     }
                     if (attempt == 1) Thread.sleep(400)
+                } finally {
+                    try {
+                        socket?.close()
+                    } catch (_: Exception) {
+                    }
                 }
             }
 
@@ -443,7 +449,6 @@ class MainActivity : AppCompatActivity() {
             }
         }.start()
     }
-
     // ==================== OCR & FORMAT STRUK ====================
     private fun prosesGambarOcr(imageUri: Uri) {
         try {
